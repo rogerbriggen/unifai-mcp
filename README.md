@@ -5,7 +5,7 @@ the UniFi Network application of a console on the local network.
 
 [![Two questions to an assistant: unifai-mcp finds the device which is offline, and hides the WiFi password](docs/video/unifai-mcp-demo.gif)](docs/video/unifai-mcp-demo.mp4)
 
-*An illustration with example data. [The video in full quality](docs/video/unifai-mcp-demo.mp4), 21 seconds without sound.*
+*An illustration with example data. [The video in full quality and with sound](docs/video/unifai-mcp-demo.mp4), 26 seconds.*
 
 This project is not affiliated with Ubiquiti.
 
@@ -159,10 +159,10 @@ checkout of Bloodshot (made with commit `a4ad832`), copy the film to its folder 
 ```sh
 ./scripts/bloodshot verify unifai_mcp_demo
 ./target/unifai_mcp_demo --render target/unifai-mcp-demo.mp4
-ffmpeg -i target/unifai-mcp-demo.mp4 -vf "fps=20,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" target/unifai-mcp-demo.gif
+ffmpeg -i target/unifai-mcp-demo.mp4 -vf "fps=20,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=160:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" target/unifai-mcp-demo.gif
 ```
 
-Then copy both files to `docs/video`. GitHub does not play an MP4 in a README, which is why there is a GIF.
+Then copy both files to `docs/video`. GitHub does not play an MP4 in a README, which is why there is a GIF. Only the MP4 has sound, which the film makes itself.
 
 ## Structure
 
