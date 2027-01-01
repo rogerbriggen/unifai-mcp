@@ -2,7 +2,7 @@
 namespace unifai_mcp
 
 /// The version of this server. It has to be that of package.blood, which tools/smoke.mjs checks.
-pub const VERSION: str = "0.4.0"
+pub const VERSION: str = "1.0.0"
 
 /// The one tool which is not an operation of the API. It needs no console, so it answers even if that is not reachable.
 pub const VERSION_TOOL: str = "get_server_version"

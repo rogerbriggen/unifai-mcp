@@ -9,7 +9,7 @@ the UniFi Network application of a console on the local network.
 
 This project is not affiliated with Ubiquiti.
 
-> Blood is an early pre-alpha, and so is this. It was tested against a simulated console, not yet against a real one.
+> Blood is an early pre-alpha, so expect rough edges. The server is tested against a simulated console, and was only tried briefly with a real one.
 
 ## Specification
 
@@ -54,7 +54,7 @@ The version of the API is **11.1.69**:
     never appears in a log or an answer. Several clients can use the server at once. At most 12 calls wait for the console at
     the same time, and further ones are refused, so that a slow console does not stop everything else.
 12. **Builds:** GitHub builds and tests every pull request and `main` for Linux and Windows on x86-64, and offers both programs for download,
-    each together with this README, the license and `.env.example`.
+    each together with this README, the license and `.env.example`. A release has the programs which GitHub built from its commit on `main`.
 
 ### Tools
 
@@ -98,10 +98,13 @@ because the client chooses that folder, and the file decides where the API key i
 
 ### 1. Program
 
-Take it from a build of `main` on GitHub: open the newest successful run in
-[this list](https://github.com/rogerbriggen/unifai-mcp/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush) and download `unifai-mcp-linux-x86_64` or
-`unifai-mcp-windows-x86_64` under *Artifacts*. That needs a GitHub account, and GitHub keeps them for 90 days. Do not take the program of a pull request
-for this, because it can contain code which nobody has looked at yet, and it would get your API key. Or [build it](#build) yourself.
+Download `unifai-mcp-linux-x86_64.tar.gz` or `unifai-mcp-windows-x86_64.zip` from the
+[newest release](https://github.com/rogerbriggen/unifai-mcp/releases/latest) and unpack it. Or [build it](#build) yourself.
+
+For changes which are not in a release yet, open the newest successful run in
+[this list](https://github.com/rogerbriggen/unifai-mcp/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush) and download the program under
+*Artifacts*. That needs a GitHub account, and GitHub keeps them for 90 days. Do not take the program of a pull request for this, because it can contain code
+which nobody has looked at yet, and it would get your API key.
 
 Both need a processor with AVX2. The one for Linux was built on Ubuntu 24.04 and needs glibc 2.34 or later. The one for Windows needs Windows 10 or later,
 where Blood is still experimental, and it is not signed, so Windows can warn about it.
@@ -109,7 +112,7 @@ where Blood is still experimental, and it is not signed, so Windows can warn abo
 It shows its versions at the start:
 
 ```
-unifai-mcp 0.4.0 for the UniFi Network API 11.1.69
+unifai-mcp 1.0.0 for the UniFi Network API 11.1.69
 ```
 
 ### 2. API key
@@ -229,7 +232,9 @@ node tools/smoke.mjs dist/unifai-mcp
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) does all of this on GitHub for Linux and Windows.
 
-A new version of the server needs its number in `package.blood` and in `src/version.blood`. The command above fails if they differ.
+A new version of the server needs its number in `package.blood`, in `src/version.blood` and in the example under [Program](#1-program). The command above
+fails if the first two differ. For a release, merge that to `main` first and wait for its build. The release then gets the tag `v<version>` on the merged
+commit, and both programs from the artifacts of that build: the archive for Linux as it is, and the files for Windows as `unifai-mcp-windows-x86_64.zip`.
 
 For a new version of the API, change `API_VERSION` in `tools/endpoints.mjs` and run it with Node.js 22 or later. It stops if an operation was added or
 removed.
