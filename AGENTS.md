@@ -23,7 +23,7 @@ For changes which are committed already, use `--base main` instead of `--uncommi
 ## Rules for the code
 
 - The server only reads. Requests go through `get` in `src/console.blood`, and no other method may be added as long as the specification says read-only.
-- Never write the API key, a password or a voucher code to a log, an error message, a test or a commit. The one exception is requirement 6 of the
+- Never write the API key, the token of `MCP_TOKEN`, a password or a voucher code to a log, an error message, a test or a commit. The one exception is requirement 6 of the
   specification: an error of the console may repeat the filter to the caller who sent it.
 - `src/endpoints.blood` is generated. Change `tools/endpoints.mjs` and run it.
 - The language is [Blood](https://github.com/anomalyco/blood), which changes a lot. Look things up with `blood guide` and `blood show --docs` instead of guessing.

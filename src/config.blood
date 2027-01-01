@@ -38,12 +38,12 @@ pub fn Config.from_env() -> Config needs { std.sys.Env, std.sys.Fs } fails { Pro
 }
 
 /// An empty variable counts as a missing one, because MCP clients often cannot leave one out.
-priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+pub fn setting(name: str) -> Option<str> needs { std.sys.Env } {
     let value = (std.sys.Env.var(name) ?? "").trim()
     if value.is_empty() { .None } else { .Some(value) }
 }
 
-priv fn required(name: str) -> str needs { std.sys.Env } fails { Problem } {
+pub fn required(name: str) -> str needs { std.sys.Env } fails { Problem } {
     let .Some(value) = setting(name) else { fail Problem { message: "$name is missing" } }
     value
 }

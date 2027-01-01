@@ -36,21 +36,30 @@ The version of the API is **11.1.69**:
 
 1. **Language:** the server is written in Blood.
 2. **Read-only:** it sends only GET requests. The code has no way to send another one, and every tool is marked with `readOnlyHint`.
-3. **Complete:** every GET operation of the API is exactly one tool. They are generated from the OpenAPI document.
+3. **Complete:** every GET operation of the API is exactly one tool. They are generated from the OpenAPI document. The only other tool is the one of
+   requirement 10.
 4. **Local:** it talks directly to the console, at `https://<console>/proxy/network/integration`, with the API key in the header `X-API-KEY`.
 5. **Secure connection:** the certificate of the console is always checked, and there is no setting to turn that off. `http://` is refused and
    redirects are not followed, because every request has the API key in it.
 6. **Secrets stay hidden:** WiFi passwords and voucher codes in results are replaced, unless `UNIFI_INCLUDE_SECRETS` is `true`. The API key never appears
    in a result or an error message. An error of the console is passed on, and can repeat the filter which the caller sent.
-7. **Transport:** MCP over stdin and stdout. Logs and errors at the start go to stderr.
+7. **Transport:** MCP over stdin and stdout, or over TCP if `MCP_LISTEN` is set, but not both at once. Over TCP it is *Streamable HTTP*, the transport of
+   the MCP specification for this, at the path `/mcp`. Logs and errors at the start go to stderr.
 8. **Arguments are checked** before a request is sent: IDs have to be UUIDs, pages have to be within the limits of the API, and unknown arguments are
    refused.
 9. **Errors are results:** if the console refuses a call or cannot be reached, the tool returns an error with the reason, and the server keeps running.
+10. **Versions:** the server has a version number of its own. It shows it at the start on stderr, together with the version of the API which it
+    implements, and the tool `get_server_version` returns both, even if the console cannot be reached.
+11. **TCP is protected:** every request over TCP needs the token of `MCP_TOKEN`, also on the same computer. Requests of web pages are refused. The token
+    never appears in a log or an answer. Several clients can use the server at once. At most 12 calls wait for the console at
+    the same time, and further ones are refused, so that a slow console does not stop everything else.
+12. **Builds:** GitHub builds and tests every pull request and `main` for Linux and Windows on x86-64, and offers both programs for download.
 
 ### Tools
 
 | Area | Tools |
 | --- | --- |
+| This server | `get_server_version` |
 | Console and sites | `get_info`, `list_sites`, `list_countries` |
 | Devices | `list_pending_devices`, `list_devices`, `get_device`, `get_device_statistics`, `list_device_tags` |
 | Clients | `list_clients`, `get_client` |
@@ -79,15 +88,33 @@ They are environment variables. An empty one counts as missing.
 | `UNIFI_CA_FILE` | A PEM file with the certificates to trust instead of those of the system. |
 | `UNIFI_TLS_SERVER_NAME` | The name in the certificate, if it is not the host of `UNIFI_URL`. |
 | `UNIFI_INCLUDE_SECRETS` | `true` to get WiFi passwords and voucher codes. `false` by default. |
+| `MCP_LISTEN` | An IPv4 address and a port such as `127.0.0.1:8765`, to serve clients over TCP instead of stdin and stdout. Port 0 takes a free one. |
+| `MCP_TOKEN` | Required with `MCP_LISTEN`. What the clients have to send, at least 32 visible ASCII characters. |
 
 ## Set up
 
-### 1. API key
+### 1. Program
+
+Take it from a build of `main` on GitHub: open the newest successful run in
+[this list](https://github.com/rogerbriggen/unifai-mcp/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush) and download `unifai-mcp-linux-x86_64` or
+`unifai-mcp-windows-x86_64` under *Artifacts*. That needs a GitHub account, and GitHub keeps them for 90 days. Do not take the program of a pull request
+for this, because it can contain code which nobody has looked at yet, and it would get your API key. Or [build it](#build) yourself.
+
+Both need a processor with AVX2. The one for Linux was built on Ubuntu 24.04 and needs glibc 2.34 or later. The one for Windows needs Windows 10 or later,
+where Blood is still experimental, and it is not signed, so Windows can warn about it.
+
+It shows its versions at the start:
+
+```
+unifai-mcp 0.3.0 for the UniFi Network API 11.1.69
+```
+
+### 2. API key
 
 Sign in to the console itself, not to the Site Manager in the cloud, open the section *Integrations* of the Network application and create a key. It is
 shown only once. Use an account which can only view, if possible: the server does not write, but whoever gets the key could.
 
-### 2. Certificate
+### 3. Certificate
 
 A console has a certificate which it made for itself, so it has to be trusted explicitly. Save it while you are on your own network:
 
@@ -106,7 +133,7 @@ names under *Subject Alternative Name*, often `unifi.local`. Neither is needed i
 | `CaAsLeaf` | The certificate says `CA:TRUE`, which the TLS library refuses for a server. The console needs another certificate. |
 | `Alert { code: 70 ..` | The console does not support TLS 1.3, which is the only version of the TLS library. |
 
-### 3. Settings
+### 4. Settings
 
 ```sh
 cp .env.example .env
@@ -114,7 +141,7 @@ cp .env.example .env
 
 Git ignores `.env` files, so that the key cannot be committed by accident.
 
-### 4. MCP client
+### 5. MCP client
 
 For a client which reads JSON, on Linux:
 
@@ -129,12 +156,55 @@ For a client which reads JSON, on Linux:
 }
 ```
 
-On Windows the server runs in WSL. Use `"command": "wsl"` and `"args": ["-e", "sh", "-c", "set -a; …"]` with the same last argument and the paths of WSL,
-for example `/mnt/c/…`. `UNIFI_CA_FILE` is such a path, too. The client can also set the variables itself instead of `.env`.
+On Windows, the client sets the variables itself:
+
+```json
+{
+  "mcpServers": {
+    "unifi": {
+      "command": "C:\\path\\to\\unifai-mcp.exe",
+      "env": {
+        "UNIFI_URL": "https://192.168.1.1",
+        "UNIFI_API_KEY": "…",
+        "UNIFI_CA_FILE": "C:\\path\\to\\unifi.pem",
+        "UNIFI_TLS_SERVER_NAME": "unifi.local"
+      }
+    }
+  }
+}
+```
+
+This works on Linux, too. The API key is then in the configuration of the client, so do not share or commit that file.
+
+### 6. Or over TCP
+
+The server can also run on its own, for example on a computer which is always on, and serve several clients. Make a token, and set it together with the
+address, in addition to the settings above:
+
+```sh
+openssl rand -hex 32
+```
+
+```sh
+MCP_LISTEN=127.0.0.1:8765
+MCP_TOKEN=…
+```
+
+It then shows `unifai-mcp: listening on http://127.0.0.1:8765/mcp` and runs until it is stopped. A client needs this URL and the header
+`Authorization: Bearer <token>`. For Claude Code:
+
+```sh
+claude mcp add --transport http unifi http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
+```
+
+`127.0.0.1` can be reached from the same computer only. For other computers, use the address of this one in your network, or `0.0.0.0` for all of its
+addresses. **The connection is then not encrypted:** whoever can listen in your network sees the token and the results. Do this only in a network which you
+trust, or leave it at `127.0.0.1` and put a reverse proxy with HTTPS or an SSH tunnel in front of it. Never make the port reachable from the internet.
 
 ## Build
 
-Needs Blood 0.0.30 and Clang 16 or later with the headers of the C library, on Linux or in WSL.
+Needs Blood 0.0.30 and Clang 16 or later. On Linux or in WSL, Clang needs the headers of the C library. On Windows, it needs the Visual Studio Build Tools
+with the C++ workload and the Windows SDK, and the program is `dist/unifai-mcp.exe`.
 
 ```sh
 blood check && blood lint && blood test
@@ -142,6 +212,16 @@ blood build -o dist/unifai-mcp
 ```
 
 The tests need neither a console nor a network. The first build downloads Blood's packages and AWS-LC, the TLS library.
+
+The finished program can be tried against a simulated console, with Node.js 22 or later and `openssl`:
+
+```sh
+node tools/smoke.mjs dist/unifai-mcp
+```
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) does all of this on GitHub for Linux and Windows.
+
+A new version of the server needs its number in `package.blood` and in `src/version.blood`. The command above fails if they differ.
 
 For a new version of the API, change `API_VERSION` in `tools/endpoints.mjs` and run it with Node.js 22 or later. It stops if an operation was added or
 removed.
@@ -168,13 +248,17 @@ Then copy both files to `docs/video`. GitHub does not play an MP4 in a README, w
 
 | Path | Content |
 | --- | --- |
-| `src/main.blood` | The program and the MCP session |
+| `src/main.blood` | The program and the MCP session over stdin and stdout |
+| `src/tcp.blood` | MCP over TCP |
+| `src/version.blood` | The versions, and the tool for them |
 | `src/config.blood` | The settings |
 | `src/tools.blood` | Tools, and the way from their arguments to a request |
 | `src/console.blood` | Requests to the console, certificates, hiding of secrets |
 | `src/endpoints.blood` | The endpoints of the API, generated by `tools/endpoints.mjs` |
 | `src/unifai_tests.blood` | The tests |
 | `docs/video` | The video of this README and its source |
+| `tools/smoke.mjs` | Runs the finished program against a simulated console |
+| `.github/workflows/ci.yml` | The builds on GitHub |
 
 [AGENTS.md](AGENTS.md) has the rules for AI agents which work on this project.
 

@@ -1,0 +1,24 @@
+/// The versions, which are shown at the start and can be asked for with a tool.
+namespace unifai_mcp
+
+/// The version of this server. It has to be that of package.blood, which tools/smoke.mjs checks.
+pub const VERSION: str = "0.3.0"
+
+/// The one tool which is not an operation of the API. It needs no console, so it answers even if that is not reachable.
+pub const VERSION_TOOL: str = "get_server_version"
+
+/// The line for stderr when the server starts.
+pub fn banner() -> str {
+    "unifai-mcp $VERSION for the UniFi Network API $API_VERSION"
+}
+
+pub fn version_tool() -> mcp.Tool fails { mcp.Error } {
+    let description = "Get the version of this MCP server and the version of the UniFi Network API which it implements. The version which runs on the console is in get_info, and can be another one."
+    let schema = "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"
+    mcp.Tool.new(VERSION_TOOL.clone(), description, mcp.Schema.parse(schema)?).with_annotations(read_only())
+}
+
+/// The result of the tool, as JSON.
+pub fn versions() -> str {
+    "{\"name\":\"unifai-mcp\",\"version\":\"$VERSION\",\"unifiNetworkApiVersion\":\"$API_VERSION\"}"
+}
