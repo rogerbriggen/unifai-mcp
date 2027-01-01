@@ -60,6 +60,8 @@ pub fn new_clients() -> std.sync.Shared<std.sync.Mutex<Clients>> fails { mcp.Err
         // Only browsers send an Origin, and no web page has any business here. Programs send none.
         origin: .AllowList { origins: [] }
         max_message_bytes: MAX_REQUEST
+        // A client which disappears without a goodbye does not use one up for ever: when a new client comes, the sessions
+        // which were idle for 30 minutes, the default of session_ttl_ns, are removed first.
         max_sessions: 256
     }
     std.sync.Shared.new_mutex<Clients>(Clients { server: mcp.http.Server.new(move settings, catalog()?)?, console_calls: 0 })
