@@ -12,6 +12,8 @@ import { join, resolve } from 'node:path';
 const program = resolve(process.argv[2]);
 const read = name => readFileSync(join(import.meta.dirname, '..', name), 'utf8');
 const version = read('package.blood').match(/^ {4}version: "(.+)"$/m)[1];
+// MAX_CONSOLE_CALLS of src/tcp.blood.
+const CONSOLE_CALLS = Number(read('src/tcp.blood').match(/^pub const MAX_CONSOLE_CALLS: u64 = (\d+)$/m)[1]);
 const api = read('tools/endpoints.mjs').match(/^const API_VERSION = '(.+)';$/m)[1];
 const KEY = 'smoke-test-key';
 const TOKEN = '0123456789abcdef0123456789abcdef';
@@ -65,15 +67,24 @@ async function checkTcp(settings) {
         assert.ok((await one({ id: 2, method: 'tools/list' })).tools.length > 1);
         assert.deepEqual(JSON.parse((await one(call(3, 'get_info'))).content[0].text), { applicationVersion: 'simulated' });
 
-        // While the console leaves one client waiting, the other one gets its answer.
-        const waiting = one(call(4, 'list_countries'));
-        while (!slow.length) await new Promise(done => setTimeout(done, 20));
+        // While the console leaves as many calls waiting as are possible, another client still gets its answers.
+        const waiting = Array.from({ length: CONSOLE_CALLS }, (_, i) => one(call(10 + i, 'list_countries')));
+        const end = Date.now() + 10_000;
+        while (slow.length < CONSOLE_CALLS) {
+            assert.ok(Date.now() < end, `only ${slow.length} calls reached the console`);
+            await new Promise(done => setTimeout(done, 20));
+        }
         assert.equal(JSON.parse((await two(call(4, 'get_server_version'))).content[0].text).version, version);
-        slow.pop().end('{"data":[]}');
-        assert.deepEqual(JSON.parse((await waiting).content[0].text), { data: [] });
+        const refused = await two(call(5, 'get_info'));
+        assert.equal(refused.isError, true);
+        assert.match(refused.content[0].text, /waiting for the console/);
+        for (const response of slow) response.end('{"data":[]}');
+        for (const result of await Promise.all(waiting)) assert.deepEqual(JSON.parse(result.content[0].text), { data: [] });
+        assert.deepEqual(JSON.parse((await two(call(6, 'get_info'))).content[0].text), { applicationVersion: 'simulated' });
     } finally {
-        child.removeAllListeners('close');
-        child.kill();
+        // Windows does not delete the files of a program which still runs.
+        const closed = new Promise(done => child.on('close', done));
+        if (child.exitCode === null && child.kill()) await closed;
     }
 }
 

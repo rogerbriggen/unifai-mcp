@@ -256,10 +256,10 @@ priv fn post(body: str) -> http.TestReq {
 priv const INITIALIZE: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}"
 
 test "the TCP endpoint answers only with the right token" {
-    let sessions = new_sessions()?
-    defer std.sync.Shared.release_mutex(move sessions)
+    let clients = new_clients()?
+    defer std.sync.Shared.release_mutex(move clients)
     provide { http.Client.Stub(.empty()), std.sys.Clock.Live, std.sys.Random.Live, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
-        provide { McpExchange(sessions, config(SITE), TOKEN.clone()) } {
+        provide { McpExchange(clients, config(SITE), TOKEN.clone()) } {
             for request in [
                 post(INITIALIZE), post(INITIALIZE).bearer("wrong"), post(INITIALIZE).bearer("${TOKEN}0"),
                 post(INITIALIZE).header("Authorization", "Basic $TOKEN"), http.TestReq.delete(MCP_PATH).host("127.0.0.1"),
@@ -272,9 +272,24 @@ test "the TCP endpoint answers only with the right token" {
             assert http.call_exchange(post(INITIALIZE).bearer(TOKEN).header("Origin", "http://localhost")).status == 403
             assert http.call_exchange(http.TestReq.get(MCP_PATH).host("127.0.0.1").bearer(TOKEN)).status == 405
             assert http.call_exchange(http.TestReq.get("/").host("127.0.0.1").bearer(TOKEN)).status == 404
-            assert std.sync.Shared.with_mutex(sessions) { mut server => server.session_count() } == 0
+            assert std.sync.Shared.with_mutex(clients) { mut c => c.server.session_count() } == 0
             assert http.call_exchange(post(INITIALIZE).bearer(TOKEN)).status == 200
-            assert std.sync.Shared.with_mutex(sessions) { mut server => server.session_count() } == 1
+            assert std.sync.Shared.with_mutex(clients) { mut c => c.server.session_count() } == 1
         }
+    }
+}
+
+test "calls are refused while too many wait for the console, except for the version" {
+    let clients = new_clients()?
+    defer std.sync.Shared.release_mutex(move clients)
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str("{}") }))
+        assert call_within_limit(clients, config(), "get_info", "{}").status == .Ok
+        assert std.sync.Shared.with_mutex(clients) { mut c => c.console_calls } == 0
+        std.sync.Shared.with_mutex(clients) { mut c => c.console_calls = MAX_CONSOLE_CALLS }
+        assert call_within_limit(clients, config(), "get_info", "{}").status == .Error
+        assert call_within_limit(clients, config(), VERSION_TOOL, "{}").status == .Ok
+        assert std.sync.Shared.with_mutex(clients) { mut c => c.console_calls } == MAX_CONSOLE_CALLS
+        assert http.ClientStubCtrl.request_count() == 1
     }
 }

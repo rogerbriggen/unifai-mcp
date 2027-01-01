@@ -32,8 +32,8 @@ pub fn session_config() -> mcp.Session.Config {
 }
 
 /// A failure is a result, too, so that the model sees the reason.
-pub fn call_tool(config: Config, call: mcp.Tool.Call) -> mcp.Tool.Result needs { http.Client } {
-    match try run_tool(config, call.name, call.arguments_raw) {
+pub fn call_tool(config: Config, tool: str, arguments: str) -> mcp.Tool.Result needs { http.Client } {
+    match try run_tool(config, tool, arguments) {
         .Ok(json) => mcp.Tool.Result.text(json),
         .Err(problem) => mcp.Tool.Result.error(problem.message),
     }
@@ -46,7 +46,7 @@ priv fn serve(config: Config) needs { std.sys.Stdio, http.Client } fails { mcp.E
     while runner.next(mut session)? is .Some(event) {
         match move event {
             .CallTool(call) => {
-                let result = call_tool(config, call)
+                let result = call_tool(config, call.name, call.arguments_raw)
                 let _ = session.reply_tool(call.id, move result)
             }
             _ => ()

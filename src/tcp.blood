@@ -10,9 +10,13 @@ priv const MAX_REQUEST: u64 = 1_048_576
 /// Shorter tokens could be guessed.
 priv const MIN_TOKEN: u64 = 32
 
-/// Calls which run at the same time. Others wait, and with more than `MAX_WAITING` they are refused.
-priv const WORKERS: u64 = 4
-priv const MAX_WAITING: u64 = 64
+/// Requests which are answered at the same time. Others wait, and with more than `MAX_REQUESTS` they are refused.
+priv const WORKERS: u64 = 16
+priv const MAX_REQUESTS: u64 = 64
+
+/// Calls which can wait for the console at the same time. It is less than `WORKERS`, so that a console which does not
+/// answer leaves some of them for everything else.
+pub const MAX_CONSOLE_CALLS: u64 = 12
 
 /// How to reach the server, if it is not stdin and stdout.
 pub struct Listen {
@@ -43,8 +47,14 @@ pub fn Listen.from_env() -> Option<Listen> needs { std.sys.Env } fails { Problem
     .Some(Listen { address, port, token })
 }
 
-/// The sessions of all clients.
-pub fn new_sessions() -> std.sync.Shared<std.sync.Mutex<mcp.http.Server>> fails { mcp.Error, mcp.http.Error } {
+/// What the requests of all clients share.
+pub struct Clients {
+    pub server: mcp.http.Server
+    /// Calls which wait for the console now.
+    pub console_calls: u64
+}
+
+pub fn new_clients() -> std.sync.Shared<std.sync.Mutex<Clients>> fails { mcp.Error, mcp.http.Error } {
     let settings = mcp.http.Server.Config {
         session: session_config()
         // Only browsers send an Origin, and no web page has any business here. Programs send none.
@@ -52,11 +62,11 @@ pub fn new_sessions() -> std.sync.Shared<std.sync.Mutex<mcp.http.Server>> fails 
         max_message_bytes: MAX_REQUEST
         max_sessions: 256
     }
-    std.sync.Shared.new_mutex<mcp.http.Server>(mcp.http.Server.new(move settings, catalog()?)?)
+    std.sync.Shared.new_mutex<Clients>(Clients { server: mcp.http.Server.new(move settings, catalog()?)?, console_calls: 0 })
 }
 
 /// Takes the requests. Those with the right token go to a worker, or are answered here if there is none.
-pub layer McpExchange(sessions: std.sync.Shared<std.sync.Mutex<mcp.http.Server>>, config: Config, token: str): http.Exchange needs { http.Client, std.sys.Clock, std.sys.Random } {
+pub layer McpExchange(clients: std.sync.Shared<std.sync.Mutex<Clients>>, config: Config, token: str): http.Exchange needs { http.Client, std.sys.Clock, std.sys.Random } {
     // There is no GET, because the server never sends anything on its own. The specification allows that.
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Post, MCP_PATH, 1, .Worker { max_bytes: .Some(MAX_REQUEST) })?
@@ -71,13 +81,13 @@ pub layer McpExchange(sessions: std.sync.Shared<std.sync.Mutex<mcp.http.Server>>
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if http.unmatched_response(req) is .Some(answer) { return .Reply(move answer) }
-        .Reply(answer_mcp(sessions, config, req))
+        .Reply(answer_mcp(clients, config, req))
     }
 }
 
-pub layer McpWorker(sessions: std.sync.Shared<std.sync.Mutex<mcp.http.Server>>, config: Config): http.WorkerHandler needs { http.Client, std.sys.Clock, std.sys.Random } {
+pub layer McpWorker(clients: std.sync.Shared<std.sync.Mutex<Clients>>, config: Config): http.WorkerHandler needs { http.Client, std.sys.Clock, std.sys.Random } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        .Reply(answer_mcp(sessions, config, req))
+        .Reply(answer_mcp(clients, config, req))
     }
 }
 
@@ -86,22 +96,35 @@ priv fn is_allowed(req: http.Request, token: str) -> bool {
     std.crypto.ct_eq(given, token)
 }
 
-/// The sessions are locked only before and after the call of the tool, so a slow console does not stop other clients.
-priv fn answer_mcp(sessions: std.sync.Shared<std.sync.Mutex<mcp.http.Server>>, config: Config, req: http.Request) -> http.Response needs { http.Client, std.sys.Clock, std.sys.Random } {
+/// The clients are locked only before and after the call of the tool, so a slow console does not stop the others.
+priv fn answer_mcp(clients: std.sync.Shared<std.sync.Mutex<Clients>>, config: Config, req: http.Request) -> http.Response needs { http.Client, std.sys.Clock, std.sys.Random } {
     try {
-        let outcome = std.sync.Shared.with_mutex(sessions) { mut server => server.handle_http(req)? }
+        let outcome = std.sync.Shared.with_mutex(clients) { mut c => c.server.handle_http(req)? }
         let mcp.http.Outcome { response, event, stream_id, .. } = move outcome
         if stream_id is .Some(id) {
             if move event is .Some(.CallTool { call }) {
-                let result = call_tool(config, call)
-                std.sync.Shared.with_mutex(sessions) { mut server => let _ = server.reply_tool(id, move result) }
+                let result = call_within_limit(clients, config, call.name, call.arguments_raw)
+                std.sync.Shared.with_mutex(clients) { mut c => let _ = c.server.reply_tool(id, move result) }
             }
         }
-        std.sync.Shared.with_mutex(sessions) { mut server => server.finish_http_response(move response) }
+        std.sync.Shared.with_mutex(clients) { mut c => c.server.finish_http_response(move response) }
     } catch {
         mcp.http.Error { .. } => http.Response.status(500),
         std.os.Errno { .. } => http.Response.status(500),
     }
+}
+
+priv fn call_within_limit(clients: std.sync.Shared<std.sync.Mutex<Clients>>, config: Config, tool: str, arguments: str) -> mcp.Tool.Result needs { http.Client } {
+    if tool == VERSION_TOOL { return call_tool(config, tool, arguments) }
+    let is_free = std.sync.Shared.with_mutex(clients) { mut c =>
+        let free = c.console_calls < MAX_CONSOLE_CALLS
+        if free { c.console_calls += 1 }
+        free
+    }
+    if !is_free { return mcp.Tool.Result.error("$MAX_CONSOLE_CALLS calls are waiting for the console already. Try again later.") }
+    let result = call_tool(config, tool, arguments)
+    std.sync.Shared.with_mutex(clients) { mut c => c.console_calls -= 1 }
+    result
 }
 
 /// Answers clients until the program is stopped.
@@ -109,16 +132,16 @@ pub fn serve_tcp(config: Config, listen: Listen)
     needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks, http.Client }
     fails { Problem, mcp.Error, mcp.http.Error }
 {
-    let sessions = new_sessions()?
-    defer std.sync.Shared.release_mutex(move sessions)
-    let limits = std.sync.Shared.with_mutex(sessions) { mut server => server.http_config() }
+    let clients = new_clients()?
+    defer std.sync.Shared.release_mutex(move clients)
+    let limits = std.sync.Shared.with_mutex(clients) { mut c => c.server.http_config() }
     let .Ok(pool) = (try http.WorkerPool.new(http.WorkerConfig {
         workers: WORKERS
-        offload: http.OffloadOptions { max_in_flight: MAX_WAITING, retry_after_secs: .Some(1) }
+        offload: http.OffloadOptions { max_in_flight: MAX_REQUESTS, retry_after_secs: .Some(1) }
     })) else { fail Problem { message: "This computer has too few threads for the server" } }
     defer pool.release()
 
-    provide { http.SseHub.None, http.PipeLane.None, http.Ticker.None, McpWorker(sessions, config), McpExchange(sessions, config, listen.token.clone()) } {
+    provide { http.SseHub.None, http.PipeLane.None, http.Ticker.None, McpWorker(clients, config), McpExchange(clients, config, listen.token.clone()) } {
         let problem: Option<str> = scope {
             let workers = fork { pool.run() }
             defer pool.close()

@@ -47,7 +47,8 @@ The version of the API is **11.1.69**:
 10. **Versions:** the server has a version number of its own. It shows it at the start on stderr, together with the version of the API which it
     implements, and the tool `get_server_version` returns both, even if the console cannot be reached.
 11. **TCP is protected:** every request over TCP needs the token of `MCP_TOKEN`, also on the same computer. Requests of web pages are refused. The token
-    never appears in a log or an answer. Several clients can use the server at once, and a slow console does not stop the others.
+    never appears in a log or an answer. Several clients can use the server at once. At most 12 calls wait for the console at
+    the same time, and further ones are refused, so that a slow console does not stop everything else.
 12. **Builds:** GitHub builds and tests every pull request and `main` for Linux and Windows on x86-64, and offers both programs for download.
 
 ### Tools
