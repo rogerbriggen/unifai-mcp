@@ -53,7 +53,8 @@ The version of the API is **11.1.69**:
 11. **TCP is protected:** every request over TCP needs the token of `MCP_TOKEN`, also on the same computer. Requests of web pages are refused. The token
     never appears in a log or an answer. Several clients can use the server at once. At most 12 calls wait for the console at
     the same time, and further ones are refused, so that a slow console does not stop everything else.
-12. **Builds:** GitHub builds and tests every pull request and `main` for Linux and Windows on x86-64, and offers both programs for download.
+12. **Builds:** GitHub builds and tests every pull request and `main` for Linux and Windows on x86-64, and offers both programs for download,
+    each together with this README, the license and `.env.example`.
 
 ### Tools
 
@@ -135,11 +136,14 @@ names under *Subject Alternative Name*, often `unifi.local`. Neither is needed i
 
 ### 4. Settings
 
+Copy `.env.example`, which is in the download, too, and fill in the copy:
+
 ```sh
 cp .env.example .env
 ```
 
-Git ignores `.env` files, so that the key cannot be committed by accident.
+The server does not read this file itself. The next step shows how its settings get to the server. Git ignores `.env` files, so that the key cannot be
+committed by accident.
 
 ### 5. MCP client
 

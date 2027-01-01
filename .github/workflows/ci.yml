@@ -71,8 +71,8 @@ jobs:
       # An artifact does not keep the permission to execute, but an archive in it does.
       - name: Pack
         run: |
-          cp README.md LICENSE dist
-          tar -czf unifai-mcp-linux-x86_64.tar.gz -C dist unifai-mcp README.md LICENSE
+          cp README.md LICENSE .env.example dist
+          tar -czf unifai-mcp-linux-x86_64.tar.gz -C dist unifai-mcp README.md LICENSE .env.example
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -126,10 +126,12 @@ jobs:
         run: node tools/smoke.mjs dist/unifai-mcp.exe
 
       - name: Add the documents
-        run: Copy-Item README.md, LICENSE dist
+        run: Copy-Item README.md, LICENSE, .env.example dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unifai-mcp-windows-x86_64
           path: dist
+          # Without this, the action leaves out .env.example.
+          include-hidden-files: true
           if-no-files-found: error
