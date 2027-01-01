@@ -1,0 +1,43 @@
+/// The program: an MCP server on stdin and stdout.
+namespace unifai_mcp
+
+pub const VERSION: str = "0.1.0"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup } {
+        try {
+            let config = Config.from_env()?
+            // The console is on the local network, so its address is a private one. Redirects are not followed,
+            // and http:// is refused, because the API key is in every request.
+            let transport = http.ClientFetchConfig { allow_private_ips: true }
+            provide { ConsoleRoots(config.ca.clone()), ConsoleName(config.server_name.clone()), http.ClientFetch(transport) } {
+                serve(config)?
+            }
+            0
+        } catch {
+            Problem { message } => { std.sys.Stdio.eprintln("unifai-mcp: $message"); 1 }
+            mcp.Error { message, .. } => { std.sys.Stdio.eprintln("unifai-mcp: $message"); 1 }
+            mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln("unifai-mcp: $message"); 1 }
+        }
+    }
+}
+
+/// Answers calls until the client closes stdin.
+priv fn serve(config: Config) needs { std.sys.Stdio, http.Client } fails { mcp.Error, mcp.stdio.Error } {
+    let settings = mcp.Session.Config.new("unifai-mcp", VERSION.clone())
+    settings.instructions = .Some(INSTRUCTIONS)
+    let session = mcp.Session.new(move settings, catalog()?)?
+    let runner = mcp.stdio.Runner.new()
+    while runner.next(mut session)? is .Some(event) {
+        match move event {
+            .CallTool(call) => {
+                let result = match try run_tool(config, call.name, call.arguments_raw) {
+                    .Ok(json) => mcp.Tool.Result.text(json),
+                    .Err(problem) => mcp.Tool.Result.error(problem.message),
+                }
+                let _ = session.reply_tool(call.id, move result)
+            }
+            _ => ()
+        }
+    }
+}

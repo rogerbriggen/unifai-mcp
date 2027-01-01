@@ -1,0 +1,109 @@
+/// The connection to the console. It has only `get`, so nothing in this program can change anything there.
+namespace unifai_mcp
+
+/// The certificates of `UNIFI_CA_FILE` instead of those of the system.
+pub layer ConsoleRoots(ca: Option<str>): std.sys.TlsRoots needs { std.sys.TlsRoots } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        if ca is .Some(pem) {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str(pem)
+            return .Pem { bytes }
+        }
+        std.sys.TlsRoots.system_roots()?
+    }
+}
+
+/// Checks the certificate for `UNIFI_TLS_SERVER_NAME` instead of the address. The one which a console makes for
+/// itself does not have its IP address in it.
+pub layer ConsoleName(name: Option<tls.ServerName>): tls.Tls needs { tls.Tls } {
+    fn open_client(
+        server_name: tls.ServerName,
+        roots: std.sync.Shared<tls.TrustStore>,
+        alpn: [str],
+        sig_schemes: [tls.SigScheme],
+        groups: [tls.Group],
+        seed: [u8; 32],
+        now: std.time.Timestamp,
+    ) -> tls.Conn fails { tls.Error } {
+        let expected = name.clone() ?? server_name.clone()
+        tls.Tls.open_client(expected, roots, alpn, sig_schemes, groups, seed, now)?
+    }
+
+    ..
+}
+
+/// What the API answers when it refuses a call.
+@derive(std.Json)
+priv struct ApiError {
+    priv code: str = ""
+    priv message: str = ""
+}
+
+/// Gets `path`, which starts after the base address, and returns the JSON of the answer.
+pub fn get(config: Config, path: str) -> std.json.Value needs { http.Client } fails { Problem } {
+    let options = http.RequestOptions {
+        headers: [("X-API-KEY", config.api_key.clone()), ("Accept", "application/json")]
+        timeout: .Some(http.ClientTimeout { total_ms: 30_000 })
+    }
+    let response = try { http.Client.get("${config.base}$path", options)? } catch {
+        err => fail Problem { message: describe(err) },
+    }
+    if !response.is_ok() {
+        fail Problem { message: describe_status(response) }
+    }
+    let .Ok(value) = (try std.json.Value.parse_bytes(response.bytes())) else {
+        fail Problem { message: "The console did not answer with JSON. Is UNIFI_URL the address of a UniFi console?" }
+    }
+    value
+}
+
+priv fn describe(err: http.ClientError) -> str {
+    let message = err.describe()
+    if err is .Request { kind: .Tls { kind, .. }, .. } {
+        message.push(match kind {
+            .UnknownCa | .HostnameMismatch | .Expired | .BadCert => ". See UNIFI_CA_FILE and UNIFI_TLS_SERVER_NAME in the README.",
+            _ => ". The console has to support TLS 1.3.",
+        })
+    }
+    message
+}
+
+priv fn describe_status(response: http.ClientResponse) -> str {
+    let message = "The console answered with HTTP ${response.status}"
+    if (try response.json<ApiError>()) is .Ok(error) {
+        if !error.message.is_empty() { message.push(": ${error.message}") }
+        if !error.code.is_empty() { message.push(" (${error.code})") }
+    }
+    if response.status == 401 || response.status == 403 { message.push(". Check UNIFI_API_KEY.") }
+    message
+}
+
+/// Takes out what the client must not see: WiFi passwords, with `codes` also voucher codes, and the API key, which the
+/// console or a proxy before it could repeat. `include_secrets` is only about the passwords and codes.
+pub fn redact(move value: std.json.Value, config: Config, codes: bool) -> std.json.Value {
+    match move value {
+        .Str(text) => .Str(hide_key(text, config))
+        .Object { keys, values } => {
+            let names: Vec<str> = []
+            let clean: Vec<std.json.Value> = []
+            for i in 0..keys.len() {
+                names.push(hide_key(keys[i], config))
+                let is_secret = keys[i] == "passphrase" || keys[i] == "password" || codes && keys[i] == "code"
+                clean.push(if is_secret && !config.include_secrets {
+                    .Str("(hidden, see UNIFI_INCLUDE_SECRETS)")
+                } else {
+                    redact(values[i].clone(), config, codes)
+                })
+            }
+            .Object { keys: names.items, values: clean.items }
+        }
+        .List(items) => {
+            let clean: Vec<std.json.Value> = []
+            for i in 0..items.len() { clean.push(redact(items[i].clone(), config, codes)) }
+            .List(clean.items)
+        }
+        other => other,
+    }
+}
+
+pub fn hide_key(text: str, config: Config) -> str { text.replace(config.api_key, "(hidden)") }

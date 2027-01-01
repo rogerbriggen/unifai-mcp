@@ -1,0 +1,8 @@
+# Secrets, for example the UniFi API key. The example file has none and is committed.
+.env
+.env.*
+*.env
+!.env.example
+
+# Build output
+/dist/
