@@ -23,7 +23,8 @@ let server;
 
 /// Starts the program, sends the messages and waits until it ends.
 function run(settings, messages) {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('UNIFI_')));
+    // Windows does not care about the case of a name.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('UNIFI_')));
     const child = spawn(program, { env: { ...env, ...settings }, timeout: 60_000 });
     let out = '';
     let err = '';
