@@ -34,9 +34,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tools/update-blood.sh
-          if ! git diff --quiet; then
-            git diff --binary > "$RUNNER_TEMP/update.patch"
-            git diff --stat
+          # With "add", so that new files are not left out without a word. The next job refuses them.
+          git add --all
+          if ! git diff --cached --quiet; then
+            git diff --cached --binary > "$RUNNER_TEMP/update.patch"
+            git diff --cached --stat
             echo "version=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' package.blood)" >> "$GITHUB_OUTPUT"
           fi
 
@@ -107,8 +109,18 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$BRANCH"
           git commit -m "Update Blood to $VERSION"
-          # Without a pull request, a branch of this name is only left over from a run which failed.
-          git push --force origin "$BRANCH"
+          # Without a pull request, a branch of this name is left over from a run which failed, unless somebody worked on it.
+          old="$(git ls-remote origin "refs/heads/$BRANCH" | cut -f 1)"
+          if [[ -n "$old" ]]; then
+            untouched="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$old" \
+              --jq 'all(.commits[]; .commit.author.email == "41898282+github-actions[bot]@users.noreply.github.com")')"
+            if [[ "$untouched" != true ]]; then
+              echo "::error::The branch $BRANCH has commits of somebody else. Open a pull request for it, or delete it."
+              exit 1
+            fi
+          fi
+          # Fails if the branch has changed in the meantime.
+          git push --force-with-lease="refs/heads/$BRANCH:$old" origin "$BRANCH"
           # The CI does not start by itself for a pull request which a workflow opened. This comes first, because nothing is tried again
           # once the pull request exists.
           run="$(gh workflow run ci.yml --ref "$BRANCH")"
@@ -130,11 +142,20 @@ jobs:
           url="$(gh pr create --base "$BASE" --head "$BRANCH" --title "Update Blood to $VERSION" --body-file "$RUNNER_TEMP/body.md")"
           echo "$url"
 
-          # Only the latest version is of interest, but a newer one stays open. The branches stay, in case somebody worked on them.
-          gh pr list --state open --json number,headRefName,isCrossRepository \
+      # A step of its own, which also runs if the pull request exists already, so that the next run tries again what failed here.
+      # Only the latest version is of interest, but a newer one stays open. The branches stay, in case somebody worked on them.
+      - name: Close the pull requests of older versions
+        run: |
+          url="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open \
+            --json url,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].url // ""')"
+          if [[ -z "$url" ]]; then
+            echo "The pull request for Blood $VERSION is not open"
+            exit 0
+          fi
+          older="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 200 --json number,headRefName,isCrossRepository \
             --jq 'def parts: split(".") | map(tonumber);
               .[] | select(.isCrossRepository | not) | select(.headRefName | test("^update/blood-[0-9]+[.][0-9]+[.][0-9]+$"))
-              | select((.headRefName | ltrimstr("update/blood-") | parts) < (env.VERSION | parts)) | .number' |
-            while read -r number; do
-              gh pr close "$number" --comment "Replaced by $url"
-            done
+              | select((.headRefName | ltrimstr("update/blood-") | parts) < (env.VERSION | parts)) | .number')"
+          for number in $older; do
+            gh pr close "$number" --repo "$GITHUB_REPOSITORY" --comment "Replaced by $url"
+          done
