@@ -4,12 +4,11 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join } from 'node:path';
 
-const program = resolve(process.argv[2]);
 const read = name => readFileSync(join(import.meta.dirname, '..', name), 'utf8');
 const version = read('package.blood').match(/^ {4}version: "(.+)"$/m)[1];
 // MAX_CONSOLE_CALLS of src/tcp.blood.
@@ -19,6 +18,8 @@ const KEY = 'smoke-test-key';
 const TOKEN = '0123456789abcdef0123456789abcdef';
 
 const folder = mkdtempSync(join(tmpdir(), 'unifai-mcp-'));
+// A copy, so that a .env next to the original has no influence.
+const program = join(folder, basename(process.argv[2]));
 const pem = join(folder, 'console.pem');
 const key = join(folder, 'console.key');
 const requests = [];
@@ -109,6 +110,7 @@ const initialized = { method: 'notifications/initialized' };
 const call = (id, name, args = {}) => ({ id, method: 'tools/call', params: { name, arguments: args } });
 
 try {
+    copyFileSync(process.argv[2], program);
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=unifi.local',
         '-addext', 'subjectAltName=DNS:unifi.local', '-addext', 'basicConstraints=critical,CA:FALSE',
         '-keyout', key, '-out', pem], { stdio: 'pipe' });
@@ -156,6 +158,20 @@ try {
     assert.equal(untrusted.isError, true);
     assert.match(untrusted.content[0].text, /UnknownIssuer/);
     assert.equal(requests.length, 1);
+
+    // The same settings from a file next to the program, which is not the working directory. A variable comes before the file.
+    const file = join(folder, '.env');
+    const lines = Object.entries({ ...settings, UNIFI_CA_FILE: 'console.pem' }).map(([name, value]) => `${name}=${value}\r\n`);
+    writeFileSync(file, lines.join(''));
+    const info = async variables => (await run(variables, messages)).answers.find(a => a.id === 4)?.result;
+    assert.deepEqual(JSON.parse((await info({}))?.content[0].text), { applicationVersion: 'simulated' });
+    assert.match((await info({ UNIFI_API_KEY: 'another-key' }))?.content[0].text, /401/);
+    writeFileSync(file, `UNIFI_API_KEY="${KEY}`);
+    const broken = await run({}, messages);
+    assert.equal(broken.code, 1);
+    assert.match(broken.err, /\.env:1/);
+    assert.ok(!broken.err.includes(KEY));
+    rmSync(file);
 
     await checkTcp(settings);
 
