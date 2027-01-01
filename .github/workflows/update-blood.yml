@@ -71,7 +71,7 @@ jobs:
       - name: Look for an existing pull request
         id: existing
         run: |
-          count="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state all \
+          count="$(gh pr list --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$BRANCH" --state all \
             --json isCrossRepository --jq 'map(select(.isCrossRepository | not)) | length')"
           echo "count=$count" >> "$GITHUB_OUTPUT"
           echo "Pull requests for Blood $VERSION: $count"
@@ -146,7 +146,7 @@ jobs:
       # Only the latest version is of interest, but a newer one stays open. The branches stay, in case somebody worked on them.
       - name: Close the pull requests of older versions
         run: |
-          url="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open \
+          url="$(gh pr list --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$BRANCH" --state open \
             --json url,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].url // ""')"
           if [[ -z "$url" ]]; then
             echo "The pull request for Blood $VERSION is not open"
