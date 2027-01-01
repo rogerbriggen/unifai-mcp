@@ -1,40 +1,52 @@
-/// The program: an MCP server on stdin and stdout.
+/// The program: an MCP server on stdin and stdout, or on a TCP port.
 namespace unifai_mcp
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup } {
+    provide { std.tasks.PoolTasks, std.sys.Host, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup } {
         // Comes before the settings are read, so that it is there when they are wrong, too.
         std.sys.Stdio.eprintln(banner())
         try {
             let config = Config.from_env()?
+            let listen = Listen.from_env()?
             // The console is on the local network, so its address is a private one. Redirects are not followed,
             // and http:// is refused, because the API key is in every request.
             let transport = http.ClientFetchConfig { allow_private_ips: true }
             provide { ConsoleRoots(config.ca.clone()), ConsoleName(config.server_name.clone()), http.ClientFetch(transport) } {
-                serve(config)?
+                if listen is .Some(l) { serve_tcp(config, l)? } else { serve(config)? }
             }
             0
         } catch {
             Problem { message } => { std.sys.Stdio.eprintln("unifai-mcp: $message"); 1 }
             mcp.Error { message, .. } => { std.sys.Stdio.eprintln("unifai-mcp: $message"); 1 }
+            mcp.http.Error { message, .. } => { std.sys.Stdio.eprintln("unifai-mcp: $message"); 1 }
             mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln("unifai-mcp: $message"); 1 }
         }
     }
 }
 
-/// Answers calls until the client closes stdin.
-priv fn serve(config: Config) needs { std.sys.Stdio, http.Client } fails { mcp.Error, mcp.stdio.Error } {
+/// What a client is told at the start, over every transport.
+pub fn session_config() -> mcp.Session.Config {
     let settings = mcp.Session.Config.new("unifai-mcp", VERSION.clone())
     settings.instructions = .Some(INSTRUCTIONS)
-    let session = mcp.Session.new(move settings, catalog()?)?
+    settings
+}
+
+/// A failure is a result, too, so that the model sees the reason.
+pub fn call_tool(config: Config, tool: str, arguments: str) -> mcp.Tool.Result needs { http.Client } {
+    match try run_tool(config, tool, arguments) {
+        .Ok(json) => mcp.Tool.Result.text(json),
+        .Err(problem) => mcp.Tool.Result.error(problem.message),
+    }
+}
+
+/// Answers calls until the client closes stdin.
+priv fn serve(config: Config) needs { std.sys.Stdio, http.Client } fails { mcp.Error, mcp.stdio.Error } {
+    let session = mcp.Session.new(session_config(), catalog()?)?
     let runner = mcp.stdio.Runner.new()
     while runner.next(mut session)? is .Some(event) {
         match move event {
             .CallTool(call) => {
-                let result = match try run_tool(config, call.name, call.arguments_raw) {
-                    .Ok(json) => mcp.Tool.Result.text(json),
-                    .Err(problem) => mcp.Tool.Result.error(problem.message),
-                }
+                let result = call_tool(config, call.name, call.arguments_raw)
                 let _ = session.reply_tool(call.id, move result)
             }
             _ => ()

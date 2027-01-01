@@ -1,0 +1,178 @@
+/// MCP over TCP: the transport "Streamable HTTP" of the MCP specification, instead of stdin and stdout.
+namespace unifai_mcp
+
+/// Where the clients find the server.
+pub const MCP_PATH: str = "/mcp"
+
+/// A request of a client is small. The results are not limited by this.
+priv const MAX_REQUEST: u64 = 1_048_576
+
+/// Shorter tokens could be guessed.
+priv const MIN_TOKEN: u64 = 32
+
+/// Requests which are answered at the same time. Others wait, and with more than `MAX_REQUESTS` they are refused.
+priv const WORKERS: u64 = 16
+priv const MAX_REQUESTS: u64 = 64
+
+/// Calls which can wait for the console at the same time. It is less than `WORKERS`, so that a console which does not
+/// answer leaves some of them for everything else.
+pub const MAX_CONSOLE_CALLS: u64 = 12
+
+/// How to reach the server, if it is not stdin and stdout.
+pub struct Listen {
+    pub address: std.sys.Ipv4Addr
+    /// 0 for a free one.
+    pub port: u16
+    /// What every request has to have as its bearer token.
+    pub token: str
+}
+
+/// `None` without `MCP_LISTEN`, which means stdin and stdout.
+pub fn Listen.from_env() -> Option<Listen> needs { std.sys.Env } fails { Problem } {
+    let .Some(text) = setting("MCP_LISTEN") else { return .None }
+    let wrong = "MCP_LISTEN has to be an IPv4 address and a port such as 127.0.0.1:8765"
+    let parts: Vec<str> = []
+    for part in text.split(":") { parts.push(part.clone()) }
+    if parts.len() != 2 { fail Problem { message: wrong } }
+    let .Ok(address) = (try std.sys.Ipv4Addr.parse(parts[0])) else { fail Problem { message: wrong } }
+    let port: Option<u16> = try std.num.parse_u16(parts[1])
+    let .Some(port) = port else { fail Problem { message: wrong } }
+
+    let token = required("MCP_TOKEN")?
+    if token.len() < MIN_TOKEN { fail Problem { message: "MCP_TOKEN needs at least $MIN_TOKEN characters" } }
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if c <= ' ' || c > '~' { fail Problem { message: "MCP_TOKEN can only have visible ASCII characters" } }
+    }
+    .Some(Listen { address, port, token })
+}
+
+/// What the requests of all clients share.
+pub struct Clients {
+    pub server: mcp.http.Server
+    /// Calls which wait for the console now.
+    pub console_calls: u64
+}
+
+pub fn new_clients() -> std.sync.Shared<std.sync.Mutex<Clients>> fails { mcp.Error, mcp.http.Error } {
+    let settings = mcp.http.Server.Config {
+        session: session_config()
+        // Only browsers send an Origin, and no web page has any business here. Programs send none.
+        origin: .AllowList { origins: [] }
+        max_message_bytes: MAX_REQUEST
+        // A client which disappears without a goodbye does not use one up for ever: when a new client comes, the sessions
+        // which were idle for 30 minutes, the default of session_ttl_ns, are removed first.
+        max_sessions: 256
+    }
+    std.sync.Shared.new_mutex<Clients>(Clients { server: mcp.http.Server.new(move settings, catalog()?)?, console_calls: 0 })
+}
+
+/// Takes the requests. Those with the right token go to a worker, or are answered here if there is none.
+pub layer McpExchange(clients: std.sync.Shared<std.sync.Mutex<Clients>>, config: Config, token: str): http.Exchange needs { http.Client, std.sys.Clock, std.sys.Random } {
+    // There is no GET, because the server never sends anything on its own. The specification allows that.
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Post, MCP_PATH, 1, .Worker { max_bytes: .Some(MAX_REQUEST) })?
+        b.add_with_plan(.Delete, MCP_PATH, 2, .Worker { max_bytes: .Some(MAX_REQUEST) })?
+    }
+
+    /// Comes before the body is read, so that a stranger cannot send one.
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if is_allowed(req, token) { return .Proceed }
+        .Reply(http.Response.status(401).with_header("WWW-Authenticate", "Bearer"))
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(answer) { return .Reply(move answer) }
+        .Reply(answer_mcp(clients, config, req))
+    }
+}
+
+pub layer McpWorker(clients: std.sync.Shared<std.sync.Mutex<Clients>>, config: Config): http.WorkerHandler needs { http.Client, std.sys.Clock, std.sys.Random } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(answer_mcp(clients, config, req))
+    }
+}
+
+priv fn is_allowed(req: http.Request, token: str) -> bool {
+    let .Some(given) = req.bearer() else { return false }
+    std.crypto.ct_eq(given, token)
+}
+
+/// The clients are locked only before and after the call of the tool, so a slow console does not stop the others.
+priv fn answer_mcp(clients: std.sync.Shared<std.sync.Mutex<Clients>>, config: Config, req: http.Request) -> http.Response needs { http.Client, std.sys.Clock, std.sys.Random } {
+    try {
+        let outcome = std.sync.Shared.with_mutex(clients) { mut c => c.server.handle_http(req)? }
+        let mcp.http.Outcome { response, event, stream_id, .. } = move outcome
+        if stream_id is .Some(id) {
+            if move event is .Some(.CallTool { call }) {
+                let result = call_within_limit(clients, config, call.name, call.arguments_raw)
+                std.sync.Shared.with_mutex(clients) { mut c => let _ = c.server.reply_tool(id, move result) }
+            }
+        }
+        std.sync.Shared.with_mutex(clients) { mut c => c.server.finish_http_response(move response) }
+    } catch {
+        mcp.http.Error { .. } => http.Response.status(500),
+        std.os.Errno { .. } => http.Response.status(500),
+    }
+}
+
+priv fn call_within_limit(clients: std.sync.Shared<std.sync.Mutex<Clients>>, config: Config, tool: str, arguments: str) -> mcp.Tool.Result needs { http.Client } {
+    if tool == VERSION_TOOL { return call_tool(config, tool, arguments) }
+    let is_free = std.sync.Shared.with_mutex(clients) { mut c =>
+        let free = c.console_calls < MAX_CONSOLE_CALLS
+        if free { c.console_calls += 1 }
+        free
+    }
+    if !is_free { return mcp.Tool.Result.error("$MAX_CONSOLE_CALLS calls are waiting for the console already. Try again later.") }
+    let result = call_tool(config, tool, arguments)
+    std.sync.Shared.with_mutex(clients) { mut c => c.console_calls -= 1 }
+    result
+}
+
+/// Answers clients until the program is stopped.
+pub fn serve_tcp(config: Config, listen: Listen)
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks, http.Client }
+    fails { Problem, mcp.Error, mcp.http.Error }
+{
+    let clients = new_clients()?
+    defer std.sync.Shared.release_mutex(move clients)
+    let limits = std.sync.Shared.with_mutex(clients) { mut c => c.server.http_config() }
+    let .Ok(pool) = (try http.WorkerPool.new(http.WorkerConfig {
+        workers: WORKERS
+        offload: http.OffloadOptions { max_in_flight: MAX_REQUESTS, retry_after_secs: .Some(1) }
+    })) else { fail Problem { message: "This computer has too few threads for the server" } }
+    defer pool.release()
+
+    provide { http.SseHub.None, http.PipeLane.None, http.Ticker.None, McpWorker(clients, config), McpExchange(clients, config, listen.token.clone()) } {
+        let problem: Option<str> = scope {
+            let workers = fork { pool.run() }
+            defer pool.close()
+            let reason = provide { http.WorkerLane.FromPool(pool) } { run_server(listen, limits) }
+            pool.close()
+            std.tasks.Task.join_ok<()>(move workers)
+            reason
+        }
+        if problem is .Some(reason) { fail Problem { message: "Cannot serve on ${listen.address.text()}:${listen.port}: $reason" } }
+    }
+}
+
+/// Returns why it stopped, if that was a failure.
+priv fn run_server(listen: Listen, limits: http.Config) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Exchange, http.SseHub, http.PipeLane, http.Ticker, http.WorkerLane }
+{
+    try {
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig {
+            addr: listen.address.bits()
+            port: listen.port
+            config: http.Config { read_progress_ms: 30_000, ..limits }
+            max_conns: 256
+        })?
+        defer handle.release()
+        std.sys.Stdio.eprintln("unifai-mcp: listening on http://${listen.address.text()}:${server.port()}$MCP_PATH")
+        server.run()?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some("$kind"),
+        err => .Some("$err"),
+    }
+}

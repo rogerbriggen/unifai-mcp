@@ -39,13 +39,17 @@ The version of the API is **11.1.69**:
    redirects are not followed, because every request has the API key in it.
 6. **Secrets stay hidden:** WiFi passwords and voucher codes in results are replaced, unless `UNIFI_INCLUDE_SECRETS` is `true`. The API key never appears
    in a result or an error message. An error of the console is passed on, and can repeat the filter which the caller sent.
-7. **Transport:** MCP over stdin and stdout. Logs and errors at the start go to stderr.
+7. **Transport:** MCP over stdin and stdout, or over TCP if `MCP_LISTEN` is set, but not both at once. Over TCP it is *Streamable HTTP*, the transport of
+   the MCP specification for this, at the path `/mcp`. Logs and errors at the start go to stderr.
 8. **Arguments are checked** before a request is sent: IDs have to be UUIDs, pages have to be within the limits of the API, and unknown arguments are
    refused.
 9. **Errors are results:** if the console refuses a call or cannot be reached, the tool returns an error with the reason, and the server keeps running.
 10. **Versions:** the server has a version number of its own. It shows it at the start on stderr, together with the version of the API which it
     implements, and the tool `get_server_version` returns both, even if the console cannot be reached.
-11. **Builds:** GitHub builds and tests every pull request and `main` for Linux and Windows on x86-64, and offers both programs for download.
+11. **TCP is protected:** every request over TCP needs the token of `MCP_TOKEN`, also on the same computer. Requests of web pages are refused. The token
+    never appears in a log or an answer. Several clients can use the server at once. At most 12 calls wait for the console at
+    the same time, and further ones are refused, so that a slow console does not stop everything else.
+12. **Builds:** GitHub builds and tests every pull request and `main` for Linux and Windows on x86-64, and offers both programs for download.
 
 ### Tools
 
@@ -80,6 +84,8 @@ They are environment variables. An empty one counts as missing.
 | `UNIFI_CA_FILE` | A PEM file with the certificates to trust instead of those of the system. |
 | `UNIFI_TLS_SERVER_NAME` | The name in the certificate, if it is not the host of `UNIFI_URL`. |
 | `UNIFI_INCLUDE_SECRETS` | `true` to get WiFi passwords and voucher codes. `false` by default. |
+| `MCP_LISTEN` | An IPv4 address and a port such as `127.0.0.1:8765`, to serve clients over TCP instead of stdin and stdout. Port 0 takes a free one. |
+| `MCP_TOKEN` | Required with `MCP_LISTEN`. What the clients have to send, at least 32 visible ASCII characters. |
 
 ## Set up
 
@@ -96,7 +102,7 @@ where Blood is still experimental, and it is not signed, so Windows can warn abo
 It shows its versions at the start:
 
 ```
-unifai-mcp 0.2.0 for the UniFi Network API 11.1.69
+unifai-mcp 0.3.0 for the UniFi Network API 11.1.69
 ```
 
 ### 2. API key
@@ -166,6 +172,31 @@ On Windows, the client sets the variables itself:
 
 This works on Linux, too. The API key is then in the configuration of the client, so do not share or commit that file.
 
+### 6. Or over TCP
+
+The server can also run on its own, for example on a computer which is always on, and serve several clients. Make a token, and set it together with the
+address, in addition to the settings above:
+
+```sh
+openssl rand -hex 32
+```
+
+```sh
+MCP_LISTEN=127.0.0.1:8765
+MCP_TOKEN=…
+```
+
+It then shows `unifai-mcp: listening on http://127.0.0.1:8765/mcp` and runs until it is stopped. A client needs this URL and the header
+`Authorization: Bearer <token>`. For Claude Code:
+
+```sh
+claude mcp add --transport http unifi http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
+```
+
+`127.0.0.1` can be reached from the same computer only. For other computers, use the address of this one in your network, or `0.0.0.0` for all of its
+addresses. **The connection is then not encrypted:** whoever can listen in your network sees the token and the results. Do this only in a network which you
+trust, or leave it at `127.0.0.1` and put a reverse proxy with HTTPS or an SSH tunnel in front of it. Never make the port reachable from the internet.
+
 ## Build
 
 Needs Blood 0.0.30 and Clang 16 or later. On Linux or in WSL, Clang needs the headers of the C library. On Windows, it needs the Visual Studio Build Tools
@@ -199,7 +230,8 @@ node tools/endpoints.mjs
 
 | Path | Content |
 | --- | --- |
-| `src/main.blood` | The program and the MCP session |
+| `src/main.blood` | The program and the MCP session over stdin and stdout |
+| `src/tcp.blood` | MCP over TCP |
 | `src/version.blood` | The versions, and the tool for them |
 | `src/config.blood` | The settings |
 | `src/tools.blood` | Tools, and the way from their arguments to a request |
