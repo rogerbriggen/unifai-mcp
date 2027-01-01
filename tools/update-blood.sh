@@ -69,11 +69,15 @@ done
 # "local" keeps the new version from handing over to the one which package.blood still asks for.
 export BLOOD_TOOLCHAIN=local
 "$temp/blood/blood" pkg update
+generated="$(sha256sum src/endpoints.blood)"
 "$temp/blood/blood" rewrite --to "$latest" --from "$current" --apply --allow-dirty
 cp "$temp/blood.sha256" blood.sha256
 
 if ! grep -qF "toolchain: \"$latest\"" package.blood; then
     echo "Blood did not migrate to $latest completely, see $releases/tag/v$latest" >&2
     exit 1
+fi
+if [[ "$(sha256sum src/endpoints.blood)" != "$generated" ]]; then
+    echo "Blood migrated src/endpoints.blood, which is generated: change tools/endpoints.mjs in the same way and run it" >&2
 fi
 echo "Updated Blood $current to $latest"

@@ -249,7 +249,10 @@ node tools/endpoints.mjs
 
 [.github/workflows/update-blood.yml](.github/workflows/update-blood.yml) opens the pull request of requirement 13. It changes the version in
 `package.blood`, the packages in `package.lock`, the hashes in `blood.sha256`, with which the CI checks its download of Blood, and the code as far as Blood
-can migrate it by itself. The 3 days are there because a release which is broken or withdrawn should not get here.
+can migrate it by itself. An update which changes any other file is refused. The 3 days are there because a release which is broken or withdrawn should not
+get here.
+
+`src/endpoints.blood` is generated. If Blood migrated it, the pull request says so, and `tools/endpoints.mjs` has to change in the same way before the merge.
 
 Blood changes its language before 1.0, so the CI can fail and the code can need changes. The description of the pull request shows the result of the CI,
 which GitHub does not list among its checks. A newer update closes the pull request of an older one, and a version whose pull request was closed does not
