@@ -1,7 +1,7 @@
 /// Unofficial MCP server for the UniFi Network API of a local console. It only reads.
 Package {
     name: "unifai_mcp"
-    version: "0.1.0"
+    version: "0.2.0"
     src: "src"
     entry: "unifai_mcp.main"
     toolchain: "0.0.30"

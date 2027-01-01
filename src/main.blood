@@ -1,10 +1,10 @@
 /// The program: an MCP server on stdin and stdout.
 namespace unifai_mcp
 
-pub const VERSION: str = "0.1.0"
-
 pub fn main() -> u8 {
     provide { std.sys.Host, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup } {
+        // Comes before the settings are read, so that it is there when they are wrong, too.
+        std.sys.Stdio.eprintln(banner())
         try {
             let config = Config.from_env()?
             // The console is on the local network, so its address is a private one. Redirects are not followed,

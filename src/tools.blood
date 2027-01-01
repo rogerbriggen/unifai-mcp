@@ -59,12 +59,16 @@ pub fn Endpoint.to_tool(e: Endpoint) -> mcp.Tool fails { mcp.Error } {
 
     let schema = "{\"type\":\"object\",\"properties\":{${std.text.join(properties, ",")}},\"required\":[${std.text.join(required, ",")}],\"additionalProperties\":false}"
     mcp.Tool.new(e.tool.clone(), e.summary.clone(), mcp.Schema.parse(schema)?)
-        .with_annotations(mcp.Tool.Annotations {
-            read_only_hint: .Some(true)
-            destructive_hint: .Some(false)
-            idempotent_hint: .Some(true)
-            open_world_hint: .Some(false)
-        })
+        .with_annotations(read_only())
+}
+
+pub fn read_only() -> mcp.Tool.Annotations {
+    mcp.Tool.Annotations {
+        read_only_hint: .Some(true)
+        destructive_hint: .Some(false)
+        idempotent_hint: .Some(true)
+        open_world_hint: .Some(false)
+    }
 }
 
 priv fn property(name: str, kind: str, description: str) -> str {
@@ -72,7 +76,7 @@ priv fn property(name: str, kind: str, description: str) -> str {
 }
 
 pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
-    let tools: Vec<mcp.Tool> = []
+    let tools: Vec<mcp.Tool> = [version_tool()?]
     for e in endpoints() { tools.push(e.to_tool()?) }
     mcp.Catalog.new(tools: tools)?
 }
@@ -87,6 +91,12 @@ pub fn run_tool(config: Config, tool: str, arguments: str) -> str needs { http.C
 }
 
 priv fn call_endpoint(config: Config, tool: str, arguments: str) -> str needs { http.Client } fails { Problem } {
+    if tool == VERSION_TOOL {
+        let .Ok(given) = (try std.json.Value.parse(arguments)) else { fail Problem { message: "The arguments are not valid JSON" } }
+        let .Object { keys, .. } = given else { fail Problem { message: "The arguments have to be an object" } }
+        if keys.len() > 0 { fail Problem { message: "$VERSION_TOOL has no argument ${keys[0]}" } }
+        return versions()
+    }
     for e in endpoints() {
         if e.tool == tool {
             let path = request_path(config, e, arguments)?
