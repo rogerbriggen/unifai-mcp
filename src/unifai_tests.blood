@@ -1,0 +1,217 @@
+namespace unifai_mcp
+
+priv const SITE: str = "11111111-1111-4111-8111-111111111111"
+priv const DEVICE: str = "22222222-2222-4222-8222-222222222222"
+
+/// Without `site_id`, no site is configured.
+priv fn config(site_id: str = "", include_secrets: bool = false) -> Config {
+    Config {
+        base: "https://192.168.1.1/proxy/network/integration"
+        api_key: "test-key"
+        site_id: if site_id.is_empty() { .None } else { .Some(site_id.clone()) }
+        ca: .None
+        server_name: .None
+        include_secrets
+    }
+}
+
+/// The message of the failure, or the result with a mark, so that an unexpected success is seen.
+priv fn problem_of(result: Result<str, Problem>) -> str {
+    match result {
+        .Ok(text) => "no problem: $text",
+        .Err(problem) => problem.message.clone(),
+    }
+}
+
+/// The stub answers by path, so this is the URL which was really asked for.
+priv fn last_url() -> str needs { http.ClientStubCtrl } {
+    let requests = http.ClientStubCtrl.requests()
+    requests[requests.len() - 1].url.clone()
+}
+
+test "the address of a console gets the path of the API" {
+    let expected = "https://192.168.1.1/proxy/network/integration"
+    assert api_base("https://192.168.1.1")? == expected
+    assert api_base("https://192.168.1.1/")? == expected
+    assert api_base("https://unifi.example:8443/other/")? == "https://unifi.example:8443/other"
+}
+
+test "an address which could leak the key or is none is refused" {
+    for address in ["http://192.168.1.1", "192.168.1.1", "https://", "https://me:pw@host", "https://host/?a=1", "https://host/#a", ""] {
+        assert (try api_base(address)).is_err()
+    }
+}
+
+test "only a UUID is one" {
+    assert is_uuid(SITE)
+    assert is_uuid("ABCDEF00-1111-4111-8111-11111111111f")
+    for text in ["", "default", "../../../../../../v1/sites/aaaaaaaaaa", "11111111-1111-4111-8111-11111111111g", "111111111111-4111-8111-1111111111111"] {
+        assert !is_uuid(text)
+    }
+}
+
+/// Reads valid settings, in which one variable is set to this value.
+priv fn read_settings(name: str, value: str) -> Config fails { Problem, std.Malformed } {
+    let base = std.sys.EnvMap.from([("UNIFI_URL", "https://192.168.1.1"), ("UNIFI_API_KEY", " key ")])?
+    let map = std.sys.EnvMap.set(move base, name, value)?
+    provide { std.sys.Env.Fixed(move map), std.sys.MemFs } { Config.from_env()? }
+}
+
+/// Whether the program would stop because of this variable.
+priv fn is_refused(name: str, value: str) -> bool {
+    try { let _ = read_settings(name, value)?; false } catch { Problem { .. } => true, std.Malformed { .. } => false }
+}
+
+test "the settings come from the environment" {
+    let c = read_settings("UNIFI_SITE_ID", "")?
+    assert c.api_key == "key"
+    assert c.site_id.is_none()
+    assert !c.include_secrets
+    assert read_settings("UNIFI_SITE_ID", SITE)?.site_id == .Some(SITE.clone())
+    assert read_settings("UNIFI_INCLUDE_SECRETS", "true")?.include_secrets
+    assert read_settings("UNIFI_TLS_SERVER_NAME", "unifi.local")?.server_name.is_some()
+
+    assert is_refused("UNIFI_URL", "")
+    assert is_refused("UNIFI_API_KEY", " ")
+    assert is_refused("UNIFI_SITE_ID", "default")
+    assert is_refused("UNIFI_INCLUDE_SECRETS", "yes")
+    assert is_refused("UNIFI_CA_FILE", "missing.pem")
+    assert is_refused("UNIFI_TLS_SERVER_NAME", "not a name")
+}
+
+test "every endpoint makes a valid tool which is marked as read-only" {
+    let all = endpoints()
+    let c = catalog()?
+    assert all.len() == 43
+    assert c.tools().len() == all.len()
+    for tool in c.tools() {
+        let .Some(hints) = tool.annotations else { fail Problem { message: "${tool.name} has no annotations" } }
+        assert hints.read_only_hint == .Some(true)
+        assert hints.destructive_hint == .Some(false)
+    }
+}
+
+test "arguments go into the path and the query, and the key into the header" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str("{\"data\":[]}") }))
+        let arguments = "{\"siteId\":\"$SITE\",\"offset\":50,\"limit\":200,\"filter\":\"name.like('a&b*')\"}"
+        assert run_tool(config(), "list_devices", arguments)? == "{\"data\":[]}"
+        assert last_url().starts_with("https://192.168.1.1/proxy/network/integration/v1/sites/$SITE/devices?offset=50&limit=200&filter=name.like")
+        assert last_url().contains("a%26b")
+        let requests = http.ClientStubCtrl.requests()
+        assert requests[0].method == .Get
+        assert requests[0].headers.get("X-API-KEY") == .Some("test-key")
+
+        let _ = run_tool(config(), "get_device_statistics", "{\"siteId\":\"$SITE\",\"deviceId\":\"$DEVICE\"}")?
+        assert last_url().ends_with("/v1/sites/$SITE/devices/$DEVICE/statistics/latest")
+
+        let _ = run_tool(config(), "get_firewall_policy_ordering", "{\"siteId\":\"$SITE\",\"sourceFirewallZoneId\":\"$SITE\",\"destinationFirewallZoneId\":\"$DEVICE\"}")?
+        assert last_url().ends_with("/ordering?sourceFirewallZoneId=$SITE&destinationFirewallZoneId=$DEVICE")
+    }
+}
+
+test "every tool sends only GET requests" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str("{}") }))
+        for e in endpoints() {
+            let fields: Vec<str> = []
+            for id in e.path_ids() { fields.push("\"$id\":\"$SITE\"") }
+            for id in e.query_ids { fields.push("\"$id\":\"$SITE\"") }
+            let _ = run_tool(config(), e.tool, "{${std.text.join(fields, ",")}}")?
+            assert !last_url().contains("{")
+        }
+        assert http.ClientStubCtrl.request_count() == endpoints().len()
+        for request in http.ClientStubCtrl.requests() { assert request.method == .Get }
+    }
+}
+
+test "wrong arguments are refused before anything is sent" {
+    provide { http.Client.Stub(.empty()) } {
+        let c = config(SITE)
+        for arguments in [
+            "{\"siteId\":\"../../info\"}", "{\"site\":\"$SITE\"}", "{\"limit\":0}", "{\"limit\":201}", "{\"limit\":\"5\"}",
+            "{\"offset\":-1}", "{\"filter\":1}", "[]", "",
+        ] {
+            assert (try run_tool(c, "list_devices", arguments)).is_err()
+        }
+        assert (try run_tool(c, "get_device", "{}")).is_err()
+        assert (try run_tool(c, "get_info", "{\"limit\":5}")).is_err()
+        assert (try run_tool(c, "remove_device", "{}")).is_err()
+        // Without a site, the good arguments would lead to a request for the sites.
+        assert (try run_tool(config(), "get_device", "{}")).is_err()
+        assert (try run_tool(config(), "list_devices", "{\"limit\":0}")).is_err()
+        assert (try run_tool(config(), "list_devices", "{\"filter\":1}")).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "the site is the configured one, or the only one" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str("{}") }))
+        let _ = run_tool(config(DEVICE), "list_wans", "{}")?
+        assert last_url().ends_with("/v1/sites/$DEVICE/wans")
+
+        let sites = "/proxy/network/integration/v1/sites"
+        http.ClientStubCtrl.on_get(sites, 200, "{\"totalCount\":1,\"data\":[{\"id\":\"$SITE\",\"name\":\"Home\",\"internalReference\":\"default\"}]}")
+        let _ = run_tool(config(), "list_wans", "{}")?
+        assert last_url().ends_with("/v1/sites/$SITE/wans")
+
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get(sites, 200, "{\"totalCount\":300,\"data\":[{\"id\":\"$SITE\",\"name\":\"Home\"},{\"id\":\"$DEVICE\",\"name\":\"Office\"}]}")
+        let message = problem_of(try run_tool(config(), "list_wans", "{}"))
+        assert message.contains("300 sites: Home = $SITE, Office = $DEVICE and more")
+    }
+}
+
+test "passwords and voucher codes are hidden unless they are wanted" {
+    provide { http.Client.Stub(.empty()) } {
+        let wifi = "{\"security\":{\"passphrase\":\"s3cret-1\",\"presharedKeys\":[{\"passphrase\":\"s3cret-2\",\"id\":1}]},\"guest\":{\"password\":\"s3cret-3\"},\"n\":1.50}"
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str(wifi) }))
+        let c = config(SITE)
+        let hidden = run_tool(c, "get_wifi_broadcast", "{\"wifiBroadcastId\":\"$DEVICE\"}")?
+        assert !hidden.contains("s3cret")
+        assert hidden.contains("\"id\":1") && hidden.contains("1.50")
+        let shown = run_tool(config(SITE, true), "get_wifi_broadcast", "{\"wifiBroadcastId\":\"$DEVICE\"}")?
+        assert shown.contains("s3cret-1") && shown.contains("s3cret-2") && shown.contains("s3cret-3")
+
+        // A code is secret only for a voucher. That of a country is not.
+        let codes = "{\"data\":[{\"code\":\"4861409510\"}]}"
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str(codes) }))
+        assert !run_tool(c, "list_hotspot_vouchers", "{}")?.contains("4861409510")
+        assert run_tool(c, "list_countries", "{}")? == codes
+    }
+}
+
+test "the key is hidden in results and errors, even with secrets" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str("{\"echo\":\"test-key\",\"test-key\":1}") }))
+        assert run_tool(config(SITE, true), "get_info", "{}")? == "{\"echo\":\"(hidden)\",\"(hidden)\":1}"
+        // A strange key neither escapes this way nor damages the JSON.
+        let quoted = config(SITE)
+        quoted.api_key = "a\"b"
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str("{\"echo\":[\"a\\\"b\"]}") }))
+        assert run_tool(quoted, "get_info", "{}")? == "{\"echo\":[\"(hidden)\"]}"
+        let numeric = config(SITE)
+        numeric.api_key = "12"
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str("{\"port\":123}") }))
+        assert run_tool(numeric, "get_info", "{}")? == "{\"port\":123}"
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str("{\"totalCount\":2,\"data\":[{\"id\":\"1\",\"name\":\"test-key\"}]}") }))
+        assert problem_of(try run_tool(config(), "list_wans", "{}")).contains("(hidden) = 1")
+    }
+}
+
+test "a refusal of the console is explained without the key" {
+    provide { http.Client.Stub(.empty()) } {
+        let body = "{\"statusCode\":401,\"statusName\":\"UNAUTHORIZED\",\"code\":\"api.authentication.missing-credentials\",\"message\":\"Missing credentials: test-key\"}"
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 401, body: std.bytes.of_str(body) }))
+        let message = problem_of(try run_tool(config(), "get_info", "{}"))
+        assert message.contains("401") && message.contains("Missing credentials") && message.contains("UNIFI_API_KEY")
+        assert !message.contains("test-key")
+
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str("<html>") }))
+        assert problem_of(try run_tool(config(), "get_info", "{}")).contains("JSON")
+
+        http.ClientStubCtrl.set_default_reply(.Some(.Err { kind: .Tls { kind: .UnknownCa, detail: "x" } }))
+        assert problem_of(try run_tool(config(), "get_info", "{}")).contains("UNIFI_CA_FILE")
+    }
+}

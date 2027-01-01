@@ -1,0 +1,106 @@
+/// The settings, which all come from environment variables.
+namespace unifai_mcp
+
+/// Where UniFi OS serves the Network API.
+priv const API_PATH: str = "/proxy/network/integration"
+
+/// Something the user or the model has to know. It never has the API key in it.
+@derive(Eq, Show)
+pub struct Problem { pub message: str }
+
+pub struct Config {
+    /// The address of the API without a slash at the end.
+    pub base: str
+    pub api_key: str
+    /// The site of a call which names none.
+    pub site_id: Option<str>
+    /// The certificates to trust instead of those of the system, as PEM.
+    pub ca: Option<str>
+    /// The name in the certificate of the console, if it is not that of the address.
+    pub server_name: Option<tls.ServerName>
+    /// Whether results have WiFi passwords and voucher codes in them.
+    pub include_secrets: bool
+}
+
+pub fn Config.from_env() -> Config needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let site_id = setting("UNIFI_SITE_ID")
+    if site_id is .Some(id) {
+        if !is_uuid(id) { fail Problem { message: "UNIFI_SITE_ID is not a UUID. The tool list_sites shows the IDs." } }
+    }
+    Config {
+        base: api_base(required("UNIFI_URL")?)?
+        api_key: required("UNIFI_API_KEY")?
+        site_id
+        ca: read_ca()?
+        server_name: read_server_name()?
+        include_secrets: read_flag("UNIFI_INCLUDE_SECRETS")?
+    }
+}
+
+/// An empty variable counts as a missing one, because MCP clients often cannot leave one out.
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = (std.sys.Env.var(name) ?? "").trim()
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+priv fn required(name: str) -> str needs { std.sys.Env } fails { Problem } {
+    let .Some(value) = setting(name) else { fail Problem { message: "$name is missing" } }
+    value
+}
+
+priv fn read_flag(name: str) -> bool needs { std.sys.Env } fails { Problem } {
+    match setting(name) ?? "false" {
+        "true" => true,
+        "false" => false,
+        _ => fail Problem { message: "$name has to be true or false" },
+    }
+}
+
+priv fn read_ca() -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let .Some(path) = setting("UNIFI_CA_FILE") else { return .None }
+    let content: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(pem) = content else {
+        fail Problem { message: "UNIFI_CA_FILE: cannot read $path" }
+    }
+    let .Ok(store) = (try tls.TrustStore.from_pem(pem)) else {
+        fail Problem { message: "UNIFI_CA_FILE: $path is not a valid PEM file" }
+    }
+    if store.len() == 0 { fail Problem { message: "UNIFI_CA_FILE: $path has no usable certificate" } }
+    .Some(pem)
+}
+
+priv fn read_server_name() -> Option<tls.ServerName> needs { std.sys.Env } fails { Problem } {
+    let .Some(name) = setting("UNIFI_TLS_SERVER_NAME") else { return .None }
+    let .Ok(parsed) = (try tls.ServerName.parse(name)) else {
+        fail Problem { message: "UNIFI_TLS_SERVER_NAME is not a host name or IP address" }
+    }
+    .Some(parsed)
+}
+
+/// `https://192.168.1.1` is enough. An address with a path is taken as it is.
+pub fn api_base(address: str) -> str fails { Problem } {
+    let .Ok(url) = (try std.url.parse_view(address)) else {
+        fail Problem { message: "UNIFI_URL is not a URL such as https://192.168.1.1" }
+    }
+    // The API key goes over this connection with every call.
+    if url.scheme != "https" { fail Problem { message: "UNIFI_URL has to start with https://" } }
+    if url.host.is_empty() || !url.userinfo.is_empty() || url.query.is_some() || url.fragment.is_some() {
+        fail Problem { message: "UNIFI_URL can only have a host, a port and a path" }
+    }
+    let base = address.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    if url.path == "/" { base.push(API_PATH) }
+    base
+}
+
+/// Only a UUID goes into the path of a request, so an argument cannot lead to another endpoint.
+pub fn is_uuid(text: str) -> bool {
+    if text.len() != 36 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let is_dash = i == 8 || i == 13 || i == 18 || i == 23
+        let is_hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+        if is_dash && c != '-' || !is_dash && !is_hex { return false }
+    }
+    true
+}

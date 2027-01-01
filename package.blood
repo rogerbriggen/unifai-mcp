@@ -1,0 +1,21 @@
+/// Unofficial MCP server for the UniFi Network API of a local console. It only reads.
+Package {
+    name: "unifai_mcp"
+    version: "0.1.0"
+    src: "src"
+    entry: "unifai_mcp.main"
+    toolchain: "0.0.30"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        // The TLS library is AWS-LC, which is C code.
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}
