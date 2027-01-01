@@ -1,0 +1,664 @@
+/// The demo of the README: two questions to an assistant, and what unifai-mcp does with them. And blood.
+/// A film for Bloodshot, https://github.com/anomalyco/bloodshot. Stage coordinates: 960 x 540 points.
+namespace bloodshot.unifai_mcp_demo
+
+priv const BACK: ui.Color = ui.Color.srgb(11u8, 14u8, 20u8, 1.0)
+priv const PANEL: ui.Color = ui.Color.srgb(20u8, 25u8, 35u8, 1.0)
+priv const CARD: ui.Color = ui.Color.srgb(29u8, 36u8, 50u8, 1.0)
+priv const EDGE: ui.Color = ui.Color.srgb(51u8, 62u8, 84u8, 1.0)
+priv const PAPER: ui.Color = ui.Color.srgb(238u8, 242u8, 250u8, 1.0)
+priv const SOFT: ui.Color = ui.Color.srgb(160u8, 171u8, 192u8, 1.0)
+priv const BLUE: ui.Color = ui.Color.srgb(98u8, 162u8, 255u8, 1.0)
+priv const DEEP: ui.Color = ui.Color.srgb(30u8, 78u8, 170u8, 1.0)
+priv const GREEN: ui.Color = ui.Color.srgb(94u8, 222u8, 160u8, 1.0)
+priv const AMBER: ui.Color = ui.Color.srgb(255u8, 190u8, 92u8, 1.0)
+
+// The nodes of the diagram.
+priv const NODE_Y: f32 = 36.0
+priv const NODE_W: f32 = 190.0
+priv const NODE_H: f32 = 50.0
+priv const LEFT: f32 = 135.0
+priv const MID: f32 = 480.0
+priv const RIGHT: f32 = 825.0
+
+// The panels below it.
+priv const TOP: f32 = 124.0
+priv const CHAT_X: f32 = 40.0
+priv const CHAT_W: f32 = 430.0
+priv const DATA_X: f32 = 490.0
+priv const DATA_W: f32 = 430.0
+priv const PANEL_H: f32 = 352.0
+
+priv const TITLE_HIT: u64 = 300
+priv const TITLE_END: u64 = 3900
+priv const END_LINES: [u64; 2] = [19750, 20050]
+priv const LAST_HIT: u64 = 20900
+priv const END_MS: u64 = 26000
+
+/// One question, in milliseconds from the start of the film.
+priv struct Turn {
+    priv at: u64
+    priv until: u64
+    priv question: str
+    priv tool: str
+    priv argument: str
+    priv request: str
+    priv result: Vec<Line>
+    priv answer: Vec<str>
+}
+
+priv struct Line { priv text: str, priv ink: ui.Color }
+
+pub struct Demo {
+    priv turns: Vec<Turn>
+    priv title: Gore
+    /// The name of the server in the diagram.
+    priv name: Gore
+    priv last: Gore
+    priv widths: Widths
+}
+
+priv const SUBTITLE: str = "Ask your AI assistant about your UniFi network"
+priv const NOTE: str = "Illustration with example data, shortened"
+priv const ENDING: [str; 2] = ["Read-only.", "Talks directly to your console."]
+priv const URL: str = "github.com/rogerbriggen/unifai-mcp"
+
+@derive(Copy)
+priv struct Widths { priv subtitle: f32, priv assistant: f32, priv console: f32, priv note: f32, priv ending: [f32; 2], priv url: f32 }
+
+// Blood, from where the light falls on it to its darkest.
+priv const SHINE: ui.Color = ui.Color.srgb(255u8, 128u8, 120u8, 1.0)
+priv const FRESH: ui.Color = ui.Color.srgb(236u8, 30u8, 38u8, 1.0)
+priv const DARK: ui.Color = ui.Color.srgb(194u8, 14u8, 26u8, 1.0)
+/// The server in the diagram while it works.
+priv const SHADE: ui.Color = ui.Color.srgb(62u8, 2u8, 9u8, 1.0)
+
+/// How fast a drop falls, in points per second squared.
+priv const GRAVITY: f32 = 1300.0
+
+/// A line of text which bleeds.
+priv struct Gore {
+    priv line: bloodshot.DisplayLine
+    priv baseline: f32
+    /// When it hits the screen.
+    priv at: u64
+    /// Where the drops land. 0 if none fall.
+    priv floor: f32
+    priv drips: Vec<Drip>
+}
+
+/// Blood which runs down from the lower edge of a letter.
+@derive(Copy)
+priv struct Drip {
+    priv x: f32
+    priv top: f32
+    /// Half the width of the thread.
+    priv thread: f32
+    /// 1 if it is wider at its root, otherwise 0.
+    priv flare: f32
+    priv length: f32
+    priv at: u64
+    priv grow: u64
+    /// When a drop falls off. 0 if none does.
+    priv falls: u64
+}
+
+/// The same number from 0 to 1 for the same seed.
+priv fn chance(seed: u64) -> f32 {
+    let n = std.f32.sin((seed % 9973).to_f32() * 12.9898 + 4.137) * 4375.8545
+    n - std.f32.floor(n)
+}
+
+/// How far down a letter has ink at `x`, both relative to its left edge and the baseline.
+priv fn lower_edge(line: bloodshot.DisplayLine, letter: u64, x: f32) -> Option<f32> {
+    let found: Option<f32> = .None
+    for tri in line.layout.cluster_triangles(letter) {
+        let xs = [tri.ax * line.up, tri.bx * line.up, tri.cx * line.up]
+        let ys = [tri.ay * line.up, tri.by * line.up, tri.cy * line.up]
+        for i in 0..3 {
+            let j = (i + 1) % 3
+            let (low, high) = if xs[i] < xs[j] { (xs[i], xs[j]) } else { (xs[j], xs[i]) }
+            if x < low || x > high || high - low < 0.001 { continue }
+            let y = ys[i] + (ys[j] - ys[i]) * (x - xs[i]) / (xs[j] - xs[i])
+            if y > (found ?? -10000.0) { found = .Some(y) }
+        }
+    }
+    found
+}
+
+priv fn gore(text: str, size: f32, x: f32, baseline: f32, at: u64, floor: f32) -> Gore needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let line = bloodshot.DisplayLine.shape(text, bloodshot.DisplayFace { slot: ui.FACE_BOLD, size_pt: size })?
+    let left = line.left_x(bloodshot.DisplaySpot { x, y: baseline })
+    let drips: Vec<Drip> = []
+    for i in 0..line.len() {
+        let .Some(ink) = line.cluster_ink(i) else { continue }
+        // On small text, fewer letters bleed.
+        if size < 40.0 && i % 2 == 1 { continue }
+        let wide = ink.ir - ink.il
+        let edge = left + line.cluster_mid_x(i) - line.layout.clusters[i].advance * 0.5 * line.up
+        let count: u64 = if wide > size * 0.42 && size > 40.0 { 2 } else { 1 }
+        for k in 0..count {
+            let seed = i * 31 + k * 7 + at
+            let thread = size * (0.017 + 0.012 * chance(seed + 14))
+            // Blood gathers at the lowest place near by.
+            let best_x: f32 = 0.0
+            let best_y: f32 = -10000.0
+            let flare: f32 = 0.0
+            for n in 0..11 {
+                let u = (k.to_f32() + 0.1 + 0.8 * (n.to_f32() + chance(seed + n)) / 11.0) / count.to_f32()
+                let here = ink.il + wide * u
+                if lower_edge(line, i, here) is .Some(y) {
+                    // Only where there is enough of the letter on both sides, the thread gets wider at its root.
+                    let left_y = lower_edge(line, i, here - thread * 2.7) ?? -10000.0
+                    let right_y = lower_edge(line, i, here + thread * 2.7) ?? -10000.0
+                    let fits: f32 = if y - std.f32.min(left_y, right_y) < size * 0.04 { 1.0 } else { 0.0 }
+                    if fits > flare || fits == flare && y > best_y + 0.5 { best_x = here; best_y = y; flare = fits }
+                }
+            }
+            if best_y < -size * 0.3 { continue }
+            let long = chance(seed + 11)
+            let start = at + 260 + (chance(seed + 12) * 1100.0).to_u64()
+            let grow = 800 + (chance(seed + 13) * 1300.0).to_u64()
+            drips.push(Drip {
+                x: edge + best_x, top: baseline + best_y
+                thread, flare
+                length: size * (0.22 + 0.95 * long * long)
+                at: start, grow
+                falls: if floor > 0.0 && chance(seed + 15) > 0.35 { start + grow * 85 / 100 } else { 0 }
+            })
+        }
+    }
+    Gore { line, baseline, at, floor, drips }
+}
+
+/// Seconds from `at` to `t`, negative before it.
+priv fn since(t: u64, at: u64) -> f32 { bloodshot.secs(t) - at.to_f32() / 1000.0 }
+
+/// How long a drop takes to the floor, in seconds.
+priv fn fall_time(g: Gore, d: Drip) -> f32 { std.f32.sqrt(2.0 * ui.nonneg_f32(g.floor - d.top - d.length) / GRAVITY) }
+
+/// Fills a shape which is symmetrical to a vertical line, given by rows from 0 at the top to 1 and its half width at each.
+priv fn spindle(mut stage: bloodshot.Stage, x: f32, top: f32, tall: f32, rows: [f32], halves: [f32], from: ui.Color, to: ui.Color, a: f32) {
+    if a <= 0.01 || tall <= 0.05 { return }
+    let n = halves.len - 1
+    for i in 0..n {
+        let u0 = rows[i]
+        let u1 = rows[i + 1]
+        let y0 = top + tall * u0
+        let y1 = top + tall * u1
+        let c0 = bloodshot.mix_color(from, to, u0)
+        let c1 = bloodshot.mix_color(from, to, u1)
+        let (w0, w1) = (halves[i], halves[i + 1])
+        // Edges which two triangles share are sharp, so that no seam shows.
+        let first: u32 = if i > 0 { ui.engine.TRI_SHARP_AB } else { 0u32 }
+        let last: u32 = if i + 1 < n { ui.engine.TRI_SHARP_BC } else { 0u32 }
+        stage.tri(ui.engine.tri_inst(x - w0, y0, x + w0, y0, x + w1, y1, c0, c0, c1, a, ui.engine.NO_CLIP, first | ui.engine.TRI_SHARP_CA))
+        stage.tri(ui.engine.tri_inst(x - w0, y0, x + w1, y1, x - w1, y1, c0, c1, c1, a, ui.engine.NO_CLIP, last | ui.engine.TRI_SHARP_AB))
+    }
+}
+
+priv fn blob(mut stage: bloodshot.Stage, x: f32, y: f32, rx: f32, ry: f32, ink: ui.Color, a: f32) {
+    if a <= 0.01 || rx < 0.1 { return }
+    let rows: Vec<f32> = []
+    let halves: Vec<f32> = []
+    // Small ones need fewer triangles, of which a frame can have 4096.
+    let steps: u64 = if rx > 4.0 { 10 } else if rx > 1.2 { 6 } else { 4 }
+    for i in 0..steps + 1 {
+        let y01 = -std.f32.cos(std.f32.PI * i.to_f32() / steps.to_f32())
+        rows.push(y01 * 0.5 + 0.5)
+        halves.push(rx * std.f32.sqrt(ui.nonneg_f32(1.0 - y01 * y01)))
+    }
+    spindle(mut stage, x, y - ry, ry * 2.0, rows, halves, ink, ink, a)
+}
+
+/// A thread with a bead of blood at its end.
+priv fn draw_drip(mut stage: bloodshot.Stage, t: u64, g: Gore, d: Drip, a: f32) {
+    let u = bloodshot.ramp(t, bloodshot.ms(d.at), bloodshot.ms(d.grow))
+    if u <= 0.0 { return }
+    // It hesitates, runs and slows down.
+    let length = d.length * (0.18 * std.f32.sqrt(u) + 0.82 * bloodshot.smoother(u))
+    let bead = d.thread * 2.1 * (0.45 + 0.55 * u)
+    if d.falls > 0 {
+        // Without its drop, the thread springs back and fills again.
+        let gone = since(t, d.falls)
+        if gone > 0.0 {
+            let back = ui.clamp01(gone / 0.09) * std.f32.exp(-gone * 1.6)
+            length = length * (1.0 - 0.3 * back)
+            bead = bead * (1.0 - 0.42 * back)
+        }
+    }
+    let over = d.thread * 2.0
+    let tall = length + over
+    let rows: Vec<f32> = []
+    let halves: Vec<f32> = []
+    let steps: u64 = if d.thread > 1.0 { 18 } else { 8 }
+    for i in 0..steps + 1 {
+        // Closer together towards the end, where it is round.
+        let rest = 1.0 - i.to_f32() / steps.to_f32()
+        let along = 1.0 - rest * rest
+        rows.push(along)
+        let s = tall * along
+        let to_bead = tall - bead - s
+        let half = if to_bead > 0.0 {
+            d.thread + (bead - d.thread) * std.f32.exp(-to_bead / (bead * 1.3))
+        } else {
+            std.f32.sqrt(ui.nonneg_f32(bead * bead - to_bead * to_bead))
+        }
+        // Where it leaves the letter it is wider.
+        halves.push(half + d.flare * d.thread * 1.5 * std.f32.exp(-s / (d.thread * 1.6)) * ui.clamp01(to_bead / bead))
+    }
+    spindle(mut stage, d.x, d.top - over, tall, rows, halves, DARK, FRESH, a)
+    if d.thread > 1.0 {
+        let tip = d.top + length
+        blob(mut stage, d.x - bead * 0.36, tip - bead * 1.15, bead * 0.2, bead * 0.38, SHINE, a * 0.85 * u)
+    }
+}
+
+/// The drop which fell off, its splash and the puddle.
+priv fn draw_drop(mut stage: bloodshot.Stage, t: u64, g: Gore, d: Drip, seed: u64, a: f32) {
+    if d.falls == 0 { return }
+    let gone = since(t, d.falls)
+    if gone <= 0.0 { return }
+    let size = d.thread * 1.9
+    let down = fall_time(g, d)
+    if gone < down {
+        let y = d.top + d.length + 0.5 * GRAVITY * gone * gone
+        let tall = size * 2.0 + gone * 26.0
+        let rows: Vec<f32> = []
+        let halves: Vec<f32> = []
+        for i in 0..13 {
+            let rest = 1.0 - i.to_f32() / 12.0
+            rows.push(1.0 - rest * rest)
+            let s = tall * (1.0 - rest * rest)
+            let to_ball = tall - size - s
+            let ball = std.f32.sqrt(ui.nonneg_f32(size * size - to_ball * to_ball))
+            let tail = ui.clamp01(s / (tall - size))
+            halves.push(if to_ball > 0.0 { size * tail * tail } else { ball })
+        }
+        spindle(mut stage, d.x, y - tall, tall, rows, halves, DARK, FRESH, a * ui.clamp01(gone * 30.0))
+        return
+    }
+    let wet = gone - down
+    let spread = 1.0 - std.f32.exp(-wet * 6.0)
+    blob(mut stage, d.x, g.floor, size * (1.2 + 4.6 * spread), 1.2 + size * 0.42, DARK, a)
+    blob(mut stage, d.x - size * 0.8, g.floor - size * 0.12, size * (0.4 + 2.2 * spread), 0.5 + size * 0.1, FRESH, a * 0.8)
+    for i in 0..7 {
+        let side = (i.to_f32() - 3.0) * 24.0 + (chance(seed + i) - 0.5) * 26.0
+        let up = 90.0 + 90.0 * chance(seed + i + 20)
+        let y = g.floor - up * wet + 0.5 * GRAVITY * 0.5 * wet * wet
+        if y < g.floor { blob(mut stage, d.x + side * wet, y, size * 0.34, size * 0.34, FRESH, a) }
+    }
+}
+
+/// What flies off when the text hits the screen, and stays there.
+priv fn draw_spatter(mut stage: bloodshot.Stage, t: u64, g: Gore, x: f32, a: f32) {
+    let out = since(t, g.at)
+    if out <= 0.0 { return }
+    let size = g.line.face.size_pt
+    let middle = g.baseline - g.line.cap_pt * 0.45
+    let u = 1.0 - std.f32.exp(-out * 17.0)
+    for i in 0..46 {
+        let seed = g.at + i * 13
+        let across = (chance(seed) - 0.5) * 2.0
+        let high = (chance(seed + 1) - 0.5) * 2.0
+        let px = x + across * (g.line.width_pt * 0.5 + size * 0.55 * u)
+        let py = middle + high * size * (0.25 + 0.72 * u)
+        let big = chance(seed + 2)
+        let radius = size * (0.007 + 0.036 * big * big * big * big)
+        let ink = if i % 3 == 0 { FRESH } else { DARK }
+        blob(mut stage, px, py, radius * (1.0 + 0.35 * across.abs()), radius, ink, a * ui.clamp01(out * 14.0))
+    }
+}
+
+priv fn draw_gore(v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64, g: Gore, x: f32, a: f32) {
+    let out = since(t, g.at)
+    if out <= 0.0 || a <= 0.01 { return }
+    let size = g.line.face.size_pt
+    for i in 0..g.drips.len() { draw_drop(mut stage, t, g, g.drips[i], g.at + i * 17, a) }
+    for d in g.drips { draw_drip(mut stage, t, g, d, a) }
+
+    // It comes from the front and lands hard.
+    let near = 1.0 - ui.clamp01(out / 0.15)
+    let spot = bloodshot.DisplaySpot { x, y: g.baseline, scale: 1.0 + 0.16 * near * near, ink: DARK, top_ink: .Some(FRESH), alpha: a * ui.clamp01(out / 0.1) }
+    if size > 40.0 {
+        // Light falls on it from the upper left.
+        let thick = size * 0.014
+        g.line.draw(mut stage, bloodshot.DisplaySpot { x: x - thick, y: g.baseline - thick, ink: SHINE, top_ink: .None, ..spot })
+        draw_spatter(mut stage, t, g, x, a)
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+        draw_front(mut stage, g.line, spot)
+        stage.layer_end(v)
+    } else {
+        // Small text has to be bright to be read.
+        g.line.draw(mut stage, bloodshot.DisplaySpot { ink: bloodshot.mix_color(FRESH, SHINE, 0.2), top_ink: .Some(bloodshot.mix_color(FRESH, SHINE, 0.6)), ..spot })
+    }
+}
+
+/// The letters once more, on top of their highlight. Bloodshot checks the contrast of a text with what is there in
+/// its middle, which would be its own copy, so this one is not drawn as text and is in a layer of its own.
+priv fn draw_front(mut stage: bloodshot.Stage, line: bloodshot.DisplayLine, at: bloodshot.DisplaySpot) {
+    let left = line.left_x(at)
+    let k = line.up * at.scale
+    for i in 0..line.len() {
+        let x = left + (line.cluster_mid_x(i) - line.layout.clusters[i].advance * 0.5 * line.up) * at.scale
+        for q in line.layout.cluster_triangles(i) {
+            stage.tri(ui.engine.tri_inst(
+                x + q.ax * k, at.y + q.ay * k, x + q.bx * k, at.y + q.by * k, x + q.cx * k, at.y + q.cy * k,
+                blood_at(line, q.ay), blood_at(line, q.by), blood_at(line, q.cy), at.alpha, ui.engine.NO_CLIP, q.flags,
+            ))
+        }
+    }
+}
+
+priv fn blood_at(line: bloodshot.DisplayLine, y: f32) -> ui.Color {
+    bloodshot.mix_color(DARK, FRESH, ui.clamp01(-y * line.up / line.cap_pt))
+}
+
+priv fn line(text: str, ink: ui.Color) -> Line { Line { text: text.clone(), ink } }
+
+priv fn turns() -> Vec<Turn> {
+    [
+        Turn {
+            at: 4300, until: 12200
+            question: "Is anything offline on my network?"
+            tool: "list_devices"
+            argument: "filter: state.eq('OFFLINE')"
+            request: "GET /v1/sites/…/devices?filter=…"
+            result: [
+                line("{", SOFT), line("  \"totalCount\": 1,", SOFT), line("  \"data\": [{", SOFT),
+                line("    \"name\": \"Garage AP\",", PAPER), line("    \"model\": \"U7 Pro\",", PAPER),
+                line("    \"state\": \"OFFLINE\"", AMBER), line("  }]", SOFT), line("}", SOFT),
+            ]
+            answer: ["Yes: Garage AP, a U7 Pro."]
+        },
+        Turn {
+            at: 12400, until: 19300
+            question: "What is the password of my WiFi?"
+            tool: "get_wifi_broadcast"
+            argument: "wifiBroadcastId: 5b1c…"
+            request: "GET /v1/sites/…/wifi/broadcasts/5b1c…"
+            result: [
+                line("{", SOFT), line("  \"name\": \"Home\",", PAPER), line("  \"securityConfiguration\": {", SOFT),
+                line("    \"passphrase\":", PAPER), line("      \"(hidden, see", GREEN), line("      UNIFI_INCLUDE_SECRETS)\"", GREEN),
+                line("  }", SOFT), line("}", SOFT),
+            ]
+            answer: ["I cannot see it. The server hides", "passwords unless you allow them."]
+        },
+    ]
+}
+
+/// 0 before, 1 after, with a quick start and a soft landing.
+priv fn come(t: u64, at_ms: u64, for_ms: u64) -> f32 { bloodshot.snap_window(t, bloodshot.ms(at_ms), bloodshot.ms(for_ms)) }
+
+priv fn leave(t: u64, at_ms: u64) -> f32 { 1.0 - bloodshot.ramp(t, bloodshot.ms(at_ms), bloodshot.ms(260)) }
+
+priv fn say(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, spec: bloodshot.TextSpec, a: f32) {
+    if a <= 0.01 || text.is_empty() { return }
+    bloodshot.draw_text(mut v, mut stage, key, text, bloodshot.TextSpec { ink: bloodshot.with_alpha(spec.ink, a), loose: 1.0, ..spec })
+}
+
+/// `width` is that of the text, measured when the film is built.
+priv fn centered(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, width: f32, spec: bloodshot.TextSpec, a: f32) {
+    let x = spec.x - width * 0.5
+    say(mut v, mut stage, key, text, bloodshot.TextSpec { x, ..spec }, a)
+}
+
+priv fn box(mut v: ui.View<bloodshot.PreviewMsg>, key: str, r: ui.Rect, radius: f32, fill: ui.Color, border: ui.Color, a: f32) {
+    if a <= 0.01 { return }
+    let _ = bloodshot.draw_panel(mut v, key, r, bloodshot.PanelSpec {
+        radius, fill: bloodshot.with_alpha(fill, a), border: bloodshot.with_alpha(border, a), border_w: 1.0
+    })
+}
+
+/// A node of the diagram. `lit` is how much it is at work, and `glow` its color then.
+priv fn node(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, x: f32, name: str, width: f32, glow: ui.Color, lit: f32, a: f32) {
+    let r = ui.Rect.new(x - NODE_W * 0.5, NODE_Y, NODE_W, NODE_H)
+    box(mut v, key, r, 12.0, bloodshot.mix_color(PANEL, glow, lit * 0.7), bloodshot.mix_color(EDGE, if glow == SHADE { FRESH } else { BLUE }, lit), a)
+    centered(mut v, mut stage, "${key}_name", name, width, bloodshot.TextSpec { x, y: NODE_Y + 14.0, size_pt: 18.0, face: ui.FACE_SEMIBOLD, ink: PAPER }, a)
+}
+
+/// A dot with a tail, which runs from one node to the next.
+priv fn packet(mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, at_ms: u64, from: f32, to: f32, ink: ui.Color) {
+    for i in 0..9 {
+        // The tail is where the dot was a moment ago.
+        let late = at_ms + i * 16
+        let u = bloodshot.ramp(t, bloodshot.ms(late), bloodshot.ms(620))
+        if u > 0.0 && u < 1.0 {
+            let r: f32 = 5.5 - i.to_f32() * 0.45
+            let x = from + (to - from) * bloodshot.smoother(u)
+            let y = NODE_Y + NODE_H * 0.5
+            let edge = ui.clamp01(u * 7.0) * ui.clamp01((1.0 - u) * 7.0)
+            let fill = bloodshot.with_alpha(ink, (1.0 - i.to_f32() * 0.11) * edge)
+            let _ = bloodshot.draw_panel(mut v, "$key$i", ui.Rect.new(x - r, y - r, r * 2.0, r * 2.0), bloodshot.PanelSpec { radius: r, fill })
+        }
+    }
+}
+
+/// 1 while a node works, with soft edges.
+priv fn busy(t: u64, from_ms: u64, to_ms: u64) -> f32 {
+    bloodshot.ramp(t, bloodshot.ms(from_ms), bloodshot.ms(120)) * (1.0 - bloodshot.ramp(t, bloodshot.ms(to_ms), bloodshot.ms(320)))
+}
+
+priv fn draw_turn(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64, turn: Turn, index: u64) {
+    if t < bloodshot.ms(turn.at) || t > bloodshot.ms(turn.until + 300) { return }
+    let k = "turn$index"
+    let out = leave(t, turn.until)
+    let x = CHAT_X + 20.0
+
+    // The question is typed.
+    let typed = bloodshot.ramp(t, bloodshot.ms(turn.at + 150), bloodshot.ms(1150))
+    let q = bloodshot.typed_prefix(turn.question, bloodshot.typing_cadence_u(turn.question, typed))
+    let q_in = come(t, turn.at, 300) * out
+    box(mut v, "${k}_q", ui.Rect.new(x, TOP + 52.0, CHAT_W - 40.0, 44.0), 12.0, DEEP, DEEP, q_in)
+    say(mut v, mut stage, "${k}_qt", q, bloodshot.TextSpec { x: x + 16.0, y: TOP + 63.0, size_pt: 18.0, face: ui.FACE_MEDIUM, ink: PAPER }, q_in * ui.clamp01(typed * 7.0 - 0.2))
+
+    // The assistant calls a tool.
+    let call = turn.at + 1600
+    let c = come(t, call, 420)
+    let cy = TOP + 116.0 + (1.0 - c) * 14.0
+    box(mut v, "${k}_c", ui.Rect.new(x, cy, CHAT_W - 40.0, 88.0), 12.0, CARD, EDGE, c * out)
+    say(mut v, mut stage, "${k}_cl", "Calls a tool", bloodshot.TextSpec { x: x + 16.0, y: cy + 10.0, size_pt: 14.0, ink: SOFT }, c * out)
+    say(mut v, mut stage, "${k}_cn", turn.tool, bloodshot.TextSpec { x: x + 16.0, y: cy + 30.0, size_pt: 18.0, face: ui.FACE_MONO, ink: BLUE }, c * out)
+    say(mut v, mut stage, "${k}_ca", turn.argument, bloodshot.TextSpec { x: x + 16.0, y: cy + 57.0, size_pt: 15.0, face: ui.FACE_MONO, ink: PAPER }, c * out)
+
+    // It goes to the console and back.
+    let half = NODE_W * 0.5 + 6.0
+    packet(mut v, "${k}_p1", t, call + 300, LEFT + half, MID - half, BLUE)
+    packet(mut v, "${k}_p2", t, call + 1050, MID + half, RIGHT - half, BLUE)
+    packet(mut v, "${k}_p3", t, call + 1850, RIGHT - half, MID + half, GREEN)
+    packet(mut v, "${k}_p4", t, call + 2600, MID - half, LEFT + half, GREEN)
+
+    let g = come(t, call + 1000, 350) * out
+    say(mut v, mut stage, "${k}_g", turn.request, bloodshot.TextSpec { x: DATA_X + 20.0, y: TOP + 52.0, size_pt: 15.0, face: ui.FACE_MONO, ink: BLUE }, g)
+    for i in 0..turn.result.len() {
+        let shown = come(t, call + 2500 + i * 70, 300)
+        let y = TOP + 88.0 + i.to_f32() * 29.0 + (1.0 - shown) * 8.0
+        let spec = bloodshot.TextSpec { x: DATA_X + 20.0, y, size_pt: 17.0, face: ui.FACE_MONO, ink: turn.result[i].ink }
+        say(mut v, mut stage, "${k}_r$i", turn.result[i].text, spec, shown * out)
+    }
+
+    // The answer.
+    let an = come(t, call + 3500, 420)
+    let ay = TOP + 226.0 + (1.0 - an) * 14.0
+    box(mut v, "${k}_bar", ui.Rect.new(x, ay + 4.0, 3.0, turn.answer.len().to_f32() * 27.0 - 4.0), 1.5, GREEN, GREEN, an * out)
+    for i in 0..turn.answer.len() {
+        let spec = bloodshot.TextSpec { x: x + 16.0, y: ay + 4.0 + i.to_f32() * 27.0, size_pt: 19.0, face: ui.FACE_MEDIUM, ink: PAPER }
+        say(mut v, mut stage, "${k}_a$i", turn.answer[i], spec, an * out)
+    }
+}
+
+priv fn draw_title(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64, title: Gore, widths: Widths) {
+    let out = leave(t, TITLE_END)
+    draw_gore(v, mut stage, t, title, MID, out)
+    let b = come(t, 1300, 700)
+    centered(mut v, mut stage, "sub", SUBTITLE, widths.subtitle, bloodshot.TextSpec { x: MID, y: 70.0 + (1.0 - b) * 12.0, size_pt: 25.0, ink: PAPER }, b * out)
+}
+
+priv fn draw_end(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64, last: Gore, widths: Widths) {
+    for i in 0..2 {
+        let a = come(t, END_LINES[i], 500)
+        let y = 46.0 + i.to_f32() * 46.0 + (1.0 - a) * 14.0
+        centered(mut v, mut stage, "end$i", ENDING[i], widths.ending[i], bloodshot.TextSpec { x: MID, y, size_pt: 32.0, face: ui.FACE_SEMIBOLD, ink: if i == 0 { GREEN } else { PAPER } }, a)
+    }
+    let a = come(t, LAST_HIT + 1300, 600)
+    centered(mut v, mut stage, "url", URL, widths.url, bloodshot.TextSpec { x: MID, y: 150.0, size_pt: 20.0, face: ui.FACE_MONO, ink: BLUE }, a)
+    draw_gore(v, mut stage, t, last, MID, 1.0)
+}
+
+impl bloodshot.Painter for Demo {
+    fn draw(d: Demo, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let ground = v.style(ui.Style { bg: .Some(BACK) })
+        v.stack("root", ui.Box { style: ground, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            draw_title(mut v, mut stage, t, d.title, d.widths)
+
+            let on = come(t, TITLE_END + 50, 450) * leave(t, 19300)
+            if on > 0.01 {
+                let wires = [(LEFT, MID), (MID, RIGHT)]
+                for i in 0..2 {
+                    let (from, to) = wires[i]
+                    let w = to - from - NODE_W
+                    box(mut v, "wire$i", ui.Rect.new(from + NODE_W * 0.5, NODE_Y + NODE_H * 0.5 - 1.0, w, 2.0), 0.0, EDGE, EDGE, on)
+                }
+                let lit: Vec<f32> = [0.0, 0.0, 0.0]
+                for turn in d.turns {
+                    let call = turn.at + 1600
+                    lit[0] = lit[0] + busy(t, call, call + 500) + busy(t, call + 3150, call + 3700)
+                    lit[1] = lit[1] + busy(t, call + 850, call + 1250) + busy(t, call + 2400, call + 2800)
+                    lit[2] = lit[2] + busy(t, call + 1600, call + 2050)
+                }
+                node(mut v, mut stage, "assistant", LEFT, "AI assistant", d.widths.assistant, DEEP, ui.clamp01(lit[0]), on)
+                node(mut v, mut stage, "server", MID, "", 0.0, SHADE, ui.clamp01(lit[1]), on)
+                draw_gore(v, mut stage, t, d.name, MID, on)
+                node(mut v, mut stage, "console", RIGHT, "UniFi console", d.widths.console, DEEP, ui.clamp01(lit[2]), on)
+
+                box(mut v, "chat", ui.Rect.new(CHAT_X, TOP, CHAT_W, PANEL_H), 16.0, PANEL, EDGE, on)
+                box(mut v, "data", ui.Rect.new(DATA_X, TOP, DATA_W, PANEL_H), 16.0, PANEL, EDGE, on)
+                say(mut v, mut stage, "chat_t", "You ask", bloodshot.TextSpec { x: CHAT_X + 20.0, y: TOP + 16.0, size_pt: 15.0, face: ui.FACE_SEMIBOLD, ink: SOFT }, on)
+                say(mut v, mut stage, "data_t", "The assistant gets", bloodshot.TextSpec { x: DATA_X + 20.0, y: TOP + 16.0, size_pt: 15.0, face: ui.FACE_SEMIBOLD, ink: SOFT }, on)
+                centered(mut v, mut stage, "note", NOTE, d.widths.note, bloodshot.TextSpec { x: MID, y: 494.0, size_pt: 14.0, ink: SOFT }, on)
+            }
+            for i in 0..d.turns.len() { draw_turn(mut v, mut stage, t, d.turns[i], i) }
+            draw_end(mut v, mut stage, t, d.last, d.widths)
+        }
+    }
+}
+
+priv fn gore_sound(mut track: audio.sfx.Track, g: Gore) {
+    let at = g.at.to_f64() / 1000.0
+    // The hit and the wet sound of it.
+    track.add_cinema_impact(at, 0.75, -6.0)
+    track.brush(bloodshot.ms(g.at), 190.0, 620.0, 0.0, 0.5)
+    track.sweep(bloodshot.ms(g.at + 20), 340.0, 1500.0, 240.0, 1.2, -0.5, 0.5, 0.34)
+    // A deep tone below, and a heart.
+    track.glide_tone(bloodshot.ms(g.at + 100), 4200.0, 58.27, 55.0, 0.0, 0.0, 0.06)
+    track.glide_tone(bloodshot.ms(g.at + 100), 4200.0, 87.31, 82.41, -0.3, 0.3, 0.035)
+    for beat in 0..3 {
+        let lub = g.at + 900 + beat * 1000
+        track.sub_lock(bloodshot.ms(lub), 96.0, 52.0, 170.0, 0.3)
+        track.sub_lock(bloodshot.ms(lub + 240), 84.0, 48.0, 150.0, 0.2)
+    }
+    for i in 0..g.drips.len() {
+        let drip = g.drips[i]
+        if drip.falls == 0 { continue }
+        let lands = bloodshot.ms(drip.falls + (fall_time(g, drip) * 1000.0).to_u64())
+        let pan = (drip.x - MID) / MID * 0.8
+        // Big drops sound deeper.
+        let pitch = 330.0 + 260.0 * chance(g.at + i * 17).to_f64()
+        track.glide_tone(lands, 85.0, pitch, pitch * 2.3, pan, pan, 0.2)
+        track.tap(lands, pitch * 0.6, 0.5, 60.0, 0.1, pan, 0.13)
+    }
+}
+
+/// A sound for everything which happens, from the same numbers as the picture.
+priv fn soundtrack(d: Demo) -> audio.Buffer {
+    let track = audio.sfx.Track.new(bloodshot.ms(END_MS), 48000u32)
+    gore_sound(mut track, d.title)
+    gore_sound(mut track, d.last)
+    for i in 0..2 { track.add_harmonic_tick(END_LINES[i].to_f64() / 1000.0, if i == 0 { 440.0 } else { 587.33 }, 0.0, -17.0) }
+
+    for n in 0..d.turns.len() {
+        let turn = d.turns[n]
+        // A key for every letter which appears.
+        let shown: u64 = 0
+        for step in 0..116 {
+            let at = turn.at + 150 + step * 10
+            let end = bloodshot.typed_prefix_end(turn.question, bloodshot.typing_cadence_u(turn.question, step.to_f32() / 115.0))
+            if end > shown { track.key_press(bloodshot.ms(at), -0.35, audio.sfx.FoleyLevel.Hero) }
+            shown = end
+        }
+        let call = turn.at + 1600
+        track.modal_pop(bloodshot.ms(call), 0.2)
+        // The way to the console and back.
+        track.whoosh(bloodshot.ms(call + 300), 620.0, 500.0, 1500.0, -0.7, 0.0, audio.sfx.FoleyLevel.Accent)
+        track.whoosh(bloodshot.ms(call + 1050), 620.0, 500.0, 1500.0, 0.0, 0.7, audio.sfx.FoleyLevel.Accent)
+        track.whoosh(bloodshot.ms(call + 1850), 620.0, 1500.0, 500.0, 0.7, 0.0, audio.sfx.FoleyLevel.Accent)
+        track.whoosh(bloodshot.ms(call + 2600), 620.0, 1500.0, 500.0, 0.0, -0.7, audio.sfx.FoleyLevel.Accent)
+        track.add_harmonic_tick((call + 1660).to_f64() / 1000.0, 329.63, 0.6, -19.0)
+        for i in 0..turn.result.len() { track.cascade_tick(bloodshot.ms(call + 2500 + i * 70), i, 0.4, audio.sfx.FoleyLevel.Tactile) }
+        // The first answer is a good one. The second one is a door which stays shut.
+        if n == 0 {
+            track.verify_chime(bloodshot.ms(call + 3500), audio.sfx.FoleyLevel.Shimmer)
+        } else {
+            track.stamp_thunk(bloodshot.ms(call + 3500), 0.0, 0.34)
+            track.add_harmonic_tick((call + 3500).to_f64() / 1000.0, 146.83, 0.0, -15.0)
+        }
+    }
+    track.master_clean(-18.0, -2.0)
+}
+
+/// With a path, the sound is written to it.
+priv fn scene(path: Option<str>) -> bloodshot.Scene<Demo> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Title")
+    seq.seek(bloodshot.ms(4300))
+    let _ = seq.beat("Offline")
+    seq.seek(bloodshot.ms(12400))
+    let _ = seq.beat("Password")
+    seq.seek(bloodshot.ms(END_LINES[0]))
+    let _ = seq.beat("End")
+    seq.seek(bloodshot.ms(END_MS))
+    let demo = Demo {
+        turns: turns()
+        title: gore("unifai-mcp", 118.0, MID, 262.0, TITLE_HIT, 500.0)?
+        name: gore("unifai-mcp", 23.0, MID, NODE_Y + 32.0, TITLE_END + 300, 0.0)?
+        last: gore("Written in Blood.", 92.0, MID, 322.0, LAST_HIT, 508.0)?
+        widths: Widths {
+            subtitle: bloodshot.exact_advance(SUBTITLE, 25.0, ui.FACE_REGULAR)
+            assistant: bloodshot.exact_advance("AI assistant", 18.0, ui.FACE_SEMIBOLD)
+            console: bloodshot.exact_advance("UniFi console", 18.0, ui.FACE_SEMIBOLD)
+            note: bloodshot.exact_advance(NOTE, 14.0, ui.FACE_REGULAR)
+            ending: [bloodshot.exact_advance(ENDING[0], 32.0, ui.FACE_SEMIBOLD), bloodshot.exact_advance(ENDING[1], 32.0, ui.FACE_SEMIBOLD)]
+            url: bloodshot.exact_advance(URL, 20.0, ui.FACE_MONO)
+        }
+    }
+    let clips: Vec<bloodshot.AudioClip> = []
+    if path is .Some(wav) {
+        bloodshot.write_wav_i16(wav, soundtrack(demo))?
+        clips.push(bloodshot.AudioClip.single(wav))
+    }
+    bloodshot.Scene<Demo> {
+        title: "unifai-mcp demo", duration_ns: bloodshot.ms(END_MS), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        rig: demo
+        audio: clips
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try {
+            let params = bloodshot.FilmParams.parse(std.os.args())?
+            params.apply_cli_overrides()?
+            let .Some(options) = params.finish()? else { return 0u8 }
+            if !options.uses_audio() { return bloodshot.run_scene_cli(scene(.None)?, options) }
+            let (pid, nonce) = std.sys.Fs.temp_seed("unifai-mcp-demo")
+            let wav = std.path.join_in(std.path.host_flavor(), std.sys.temp_dir(), "unifai-mcp-demo-${pid}-${nonce}.wav")
+            defer { std.sys.Fs.remove(wav) ?? () }
+            bloodshot.run_scene_cli(scene(.Some(wav.clone()))?, options)
+        } catch {
+            cli.Usage { message, code, .. } => { std.sys.Stdio.eprintln(message); code }
+            bloodshot.Error { detail, .. } => { std.sys.Stdio.eprintln("unifai-mcp demo: $detail"); 1u8 }
+        }
+    }
+}
