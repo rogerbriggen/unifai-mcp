@@ -133,9 +133,9 @@ jobs:
           cat > "$RUNNER_TEMP/body.md" <<BODY
           Updates Blood and its packages to [$VERSION]($release).
 
-          [![CI]($ci/badge.svg?branch=$BRANCH&event=workflow_dispatch)](${run:-$ci}) [CI run of this update](${run:-$ci})
+          [![CI]($ci/badge.svg?branch=$BRANCH&event=workflow_dispatch)](${run:-$ci}) [first CI run of this update](${run:-$ci})
 
-          If it fails, the release notes and their \`UPGRADE.md\` say what has to change in the code.
+          This is the result without later commits, which have their own checks. If it fails, the release notes and their \`UPGRADE.md\` say what has to change in the code.
 
           $note
           BODY
@@ -152,9 +152,10 @@ jobs:
             echo "The pull request for Blood $VERSION is not open"
             exit 0
           fi
-          older="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 200 --json number,headRefName,isCrossRepository \
+          older="$(gh pr list --repo "$GITHUB_REPOSITORY" --base "$BASE" --state open --limit 200 \
+            --json number,headRefName,isCrossRepository,author \
             --jq 'def parts: split(".") | map(tonumber);
-              .[] | select(.isCrossRepository | not) | select(.headRefName | test("^update/blood-[0-9]+[.][0-9]+[.][0-9]+$"))
+              .[] | select(.isCrossRepository | not) | select(.author.login == "app/github-actions") | select(.headRefName | test("^update/blood-[0-9]+[.][0-9]+[.][0-9]+$"))
               | select((.headRefName | ltrimstr("update/blood-") | parts) < (env.VERSION | parts)) | .number')"
           for number in $older; do
             gh pr close "$number" --repo "$GITHUB_REPOSITORY" --comment "Replaced by $url"

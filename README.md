@@ -254,9 +254,9 @@ get here.
 
 `src/endpoints.blood` is generated. If Blood migrated it, the pull request says so, and `tools/endpoints.mjs` has to change in the same way before the merge.
 
-Blood changes its language before 1.0, so the CI can fail and the code can need changes. The description of the pull request shows the result of the CI,
-which GitHub does not list among its checks. A newer update closes the pull request of an older one, and a version whose pull request was closed does not
-come back.
+Blood changes its language before 1.0, so the CI can fail and the code can need changes. The description of the pull request shows the first result of the
+CI, which GitHub does not list among its checks. Later commits have checks as usual. A newer update closes the pull request of an older one, and a version
+whose pull request was closed does not come back.
 
 The workflow needs *Settings > Actions > General > Allow GitHub Actions to create and approve pull requests* once. To update on your own computer instead, in
 Linux or WSL:
