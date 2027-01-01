@@ -83,12 +83,25 @@ test "every endpoint makes a valid tool which is marked as read-only" {
     let all = endpoints()
     let c = catalog()?
     assert all.len() == 43
-    assert c.tools().len() == all.len()
+    assert c.tools().len() == all.len() + 1
     for tool in c.tools() {
         let .Some(hints) = tool.annotations else { fail Problem { message: "${tool.name} has no annotations" } }
         assert hints.read_only_hint == .Some(true)
         assert hints.destructive_hint == .Some(false)
     }
+}
+
+test "the versions can be asked for without a console" {
+    provide { http.Client.Stub(.empty()) } {
+        let .Ok(answer) = (try std.json.Value.parse(run_tool(config(), "get_server_version", "{}")?)) else { fail Problem { message: "not JSON" } }
+        let .Some(version) = answer.get_view("version") else { fail Problem { message: "no version" } }
+        assert version.as_str() == .Some(VERSION.clone())
+        let .Some(api) = answer.get_view("unifiNetworkApiVersion") else { fail Problem { message: "no API version" } }
+        assert api.as_str() == .Some(API_VERSION.clone())
+        assert (try run_tool(config(), "get_server_version", "{\"limit\":1}")).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+    assert banner().contains(VERSION) && banner().contains(API_VERSION)
 }
 
 test "arguments go into the path and the query, and the key into the header" {

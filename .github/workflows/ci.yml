@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces its running build; builds of main always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The version has to be that of package.blood. The hashes below are those of the release in SHA256SUMS.txt.
+  BLOOD_VERSION: 0.0.30
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_SHA256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+          clang --version
+
+      - name: Install Blood
+        run: |
+          archive="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -O "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
+          echo "$BLOOD_SHA256  $archive" | sha256sum -c -
+          mkdir blood
+          tar -xzf "$archive" -C blood
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          blood/blood --version
+
+      - name: Check
+        run: |
+          blood check
+          git diff --exit-code package.lock
+
+      - name: Lint
+        run: blood lint
+
+      - name: Test
+        run: blood test
+
+      - name: Build
+        run: blood build -o dist/unifai-mcp
+
+      - name: Run against a simulated console
+        run: node tools/smoke.mjs dist/unifai-mcp
+
+      # An artifact does not keep the permission to execute, but an archive in it does.
+      - name: Pack
+        run: |
+          cp README.md LICENSE dist
+          tar -czf unifai-mcp-linux-x86_64.tar.gz -C dist unifai-mcp README.md LICENSE
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unifai-mcp-linux-x86_64
+          path: unifai-mcp-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      BLOOD_SHA256: cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # Clang is part of the runner, and so are the Visual Studio Build Tools with the Windows SDK, which Blood finds itself.
+      - name: Install Blood
+        run: |
+          $archive = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          Set-Location $env:RUNNER_TEMP
+          curl.exe -fsSL --retry 3 -O "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/$archive"
+          if ($LASTEXITCODE -ne 0) { throw "The download failed" }
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash
+          if ($hash -ne $env:BLOOD_SHA256) { throw "$archive has the wrong hash $hash" }
+          Expand-Archive $archive blood
+          $blood = (Get-ChildItem blood -Recurse -Filter blood.exe)[0]
+          $blood.DirectoryName >> $env:GITHUB_PATH
+          & $blood.FullName --version
+          clang --version
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        run: blood test
+
+      - name: Build
+        run: blood build -o dist/unifai-mcp.exe
+
+      - name: Run against a simulated console
+        run: node tools/smoke.mjs dist/unifai-mcp.exe
+
+      - name: Add the documents
+        run: Copy-Item README.md, LICENSE dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unifai-mcp-windows-x86_64
+          path: dist
+          if-no-files-found: error
