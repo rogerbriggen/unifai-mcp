@@ -79,6 +79,65 @@ test "the settings come from the environment" {
     assert is_refused("UNIFI_TLS_SERVER_NAME", "not a name")
 }
 
+/// Reads the settings with this file next to the program and these environment variables.
+priv fn read_with_file(file: str, variables: [(str, str)]) -> Config fails { Problem, std.Malformed, std.sys.IoError } {
+    let map = std.sys.EnvMap.from(variables)?
+    provide { std.sys.Env.Fixed(move map), std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app")?
+        std.sys.Fs.write("/app/.env", std.bytes.of_str(file))?
+        let env = read_env(.Some("/app"))?
+        provide { std.sys.Env.Fixed(move env) } { Config.from_env()? }
+    }
+}
+
+/// The message if the settings are refused.
+priv fn file_problem(file: str) -> str {
+    try { let _ = read_with_file(file, [])?; "no problem" } catch {
+        Problem { message } => message,
+        std.Malformed { .. } => "malformed",
+        std.sys.IoError { .. } => "not written",
+    }
+}
+
+test "the settings can be in a file next to the program" {
+    // As editors on Windows write it: with a byte order mark and CRLF.
+    let file = "\u{FEFF}# A comment\r\nUNIFI_URL=https://192.168.1.1\r\nUNIFI_API_KEY='file-key'\r\nUNIFI_SITE_ID=\r\nOTHER=1\r\n"
+    let c = read_with_file(file, [])?
+    assert c.base == "https://192.168.1.1/proxy/network/integration"
+    assert c.api_key == "file-key"
+    assert c.site_id.is_none()
+
+    // The environment comes first, but an empty variable counts as missing there, too.
+    assert read_with_file(file, [("UNIFI_API_KEY", "env-key")])?.api_key == "env-key"
+    assert read_with_file(file, [("UNIFI_API_KEY", "")])?.api_key == "file-key"
+
+    assert file_problem("").contains("UNIFI_URL is missing")
+}
+
+test "a file name in the file counts from its folder" {
+    let file = "UNIFI_URL=https://192.168.1.1\nUNIFI_API_KEY=key\nUNIFI_CA_FILE="
+    assert file_problem("${file}unifi.pem\n").contains("app") && file_problem("${file}unifi.pem\n").contains("unifi.pem")
+    assert file_problem("${file}/other/unifi.pem\n").contains("cannot read /other/unifi.pem")
+}
+
+test "an error in the file does not show a value" {
+    for file in ["UNIFI_API_KEY=\"secret", "secret", "UNIFI_API_KEY secret", "UNIFI_API_KEY=\"\\secret\"", "1=secret"] {
+        let message = file_problem(file)
+        assert message.contains(".env:1") && !message.contains("secret")
+    }
+}
+
+test "without a file there are only the environment variables" {
+    let map = std.sys.EnvMap.from([("UNIFI_URL", "https://192.168.1.1")])?
+    provide { std.sys.Env.Fixed(move map), std.sys.MemFs } {
+        let folders: Vec<Option<str>> = [.Some("/app"), .None]
+        for folder in folders {
+            let env = read_env(folder)?
+            assert env.len() == 1 && env.get("UNIFI_URL") == .Some("https://192.168.1.1")
+        }
+    }
+}
+
 test "every endpoint makes a valid tool which is marked as read-only" {
     let all = endpoints()
     let c = catalog()?

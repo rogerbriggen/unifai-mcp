@@ -6,8 +6,8 @@ pub fn main() -> u8 {
         // Comes before the settings are read, so that it is there when they are wrong, too.
         std.sys.Stdio.eprintln(banner())
         try {
-            let config = Config.from_env()?
-            let listen = Listen.from_env()?
+            let env = read_env(program_folder())?
+            let (config, listen) = provide { std.sys.Env.Fixed(move env) } { (Config.from_env()?, Listen.from_env()?) }
             // The console is on the local network, so its address is a private one. Redirects are not followed,
             // and http:// is refused, because the API key is in every request.
             let transport = http.ClientFetchConfig { allow_private_ips: true }

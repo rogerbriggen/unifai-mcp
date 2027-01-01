@@ -1,8 +1,14 @@
-/// The settings, which all come from environment variables.
+/// The settings, which are environment variables or come from the file `.env` next to the program.
 namespace unifai_mcp
 
 /// Where UniFi OS serves the Network API.
 priv const API_PATH: str = "/proxy/network/integration"
+
+/// Every setting. Nothing else is taken from the file.
+priv const SETTINGS: [str; 8] = [
+    "UNIFI_URL", "UNIFI_API_KEY", "UNIFI_SITE_ID", "UNIFI_CA_FILE", "UNIFI_TLS_SERVER_NAME", "UNIFI_INCLUDE_SECRETS",
+    "MCP_LISTEN", "MCP_TOKEN",
+]
 
 /// Something the user or the model has to know. It never has the API key in it.
 @derive(Eq, Show)
@@ -20,6 +26,55 @@ pub struct Config {
     pub server_name: Option<tls.ServerName>
     /// Whether results have WiFi passwords and voucher codes in them.
     pub include_secrets: bool
+}
+
+/// The folder of the program, or `None` if the system does not tell it. Then there are only the environment variables.
+pub fn program_folder() -> Option<str> needs { std.sys.Process } {
+    let .Ok(path) = (try std.sys.Process.self_path()) else { return .None }
+    let folder: Option<str> = try std.path.parent_in(std.path.host_flavor(), path)
+    folder
+}
+
+/// The settings of the environment, and for those which are missing there the ones of the file `.env` in this folder.
+/// It is the folder of the program and not the working directory, because that is up to the client, and a file in a
+/// folder of somebody else could send the API key to another address.
+pub fn read_env(folder: Option<str>) -> std.sys.EnvMap needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let file = if folder is .Some(f) { read_env_file(f)? } else { std.sys.EnvMap.empty() }
+    let env = std.sys.EnvMap.empty()
+    for name in SETTINGS {
+        let value = setting(name)
+        if value.is_none() { value = file.get(name) }
+        if value is .Some(v) { env = with_setting(move env, name, v)? }
+    }
+    env
+}
+
+priv fn read_env_file(folder: str) -> std.sys.EnvMap needs { std.sys.Fs } fails { Problem } {
+    let flavor = std.path.host_flavor()
+    let path = std.path.join_in(flavor, folder, ".env")
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => { return std.sys.EnvMap.empty() }
+        std.sys.IoError { .. } => fail Problem { message: "cannot read $path" },
+        std.Malformed { .. } => fail Problem { message: "$path is not a text file in UTF-8" },
+    }
+    // The error names the line and the setting, but never a value.
+    let entries = match try config.dotenv.parse(text, path) {
+        .Ok(found) => found,
+        .Err(error) => fail Problem { message: "$error" },
+    }
+    let env = std.sys.EnvMap.empty()
+    for entry in entries {
+        // A file next to the .env can be given by its name, wherever the client starts the program.
+        let is_file = entry.key == "UNIFI_CA_FILE" && !entry.value.trim().is_empty()
+        let value = if is_file { std.path.anchor_in(flavor, folder, entry.value.trim()) } else { entry.value.clone() }
+        env = with_setting(move env, entry.key, value)?
+    }
+    env
+}
+
+priv fn with_setting(move env: std.sys.EnvMap, name: str, value: str) -> std.sys.EnvMap fails { Problem } {
+    let .Ok(changed) = (try std.sys.EnvMap.set(move env, name, value)) else { fail Problem { message: "$name is not valid text" } }
+    changed
 }
 
 pub fn Config.from_env() -> Config needs { std.sys.Env, std.sys.Fs } fails { Problem } {
@@ -44,7 +99,7 @@ pub fn setting(name: str) -> Option<str> needs { std.sys.Env } {
 }
 
 pub fn required(name: str) -> str needs { std.sys.Env } fails { Problem } {
-    let .Some(value) = setting(name) else { fail Problem { message: "$name is missing" } }
+    let .Some(value) = setting(name) else { fail Problem { message: "$name is missing. It has to be an environment variable or in the file .env next to the program." } }
     value
 }
 
