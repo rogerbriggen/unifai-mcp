@@ -1,0 +1,270 @@
+/// The demo of the README: two questions to an assistant, and what unifai-mcp does with them.
+/// A film for Bloodshot, https://github.com/anomalyco/bloodshot. Stage coordinates: 960 x 540 points.
+namespace bloodshot.unifai_mcp_demo
+
+priv const BACK: ui.Color = ui.Color.srgb(11u8, 14u8, 20u8, 1.0)
+priv const PANEL: ui.Color = ui.Color.srgb(20u8, 25u8, 35u8, 1.0)
+priv const CARD: ui.Color = ui.Color.srgb(29u8, 36u8, 50u8, 1.0)
+priv const EDGE: ui.Color = ui.Color.srgb(51u8, 62u8, 84u8, 1.0)
+priv const PAPER: ui.Color = ui.Color.srgb(238u8, 242u8, 250u8, 1.0)
+priv const SOFT: ui.Color = ui.Color.srgb(160u8, 171u8, 192u8, 1.0)
+priv const BLUE: ui.Color = ui.Color.srgb(98u8, 162u8, 255u8, 1.0)
+priv const DEEP: ui.Color = ui.Color.srgb(30u8, 78u8, 170u8, 1.0)
+priv const GREEN: ui.Color = ui.Color.srgb(94u8, 222u8, 160u8, 1.0)
+priv const AMBER: ui.Color = ui.Color.srgb(255u8, 190u8, 92u8, 1.0)
+
+// The nodes of the diagram.
+priv const NODE_Y: f32 = 36.0
+priv const NODE_W: f32 = 190.0
+priv const NODE_H: f32 = 50.0
+priv const LEFT: f32 = 135.0
+priv const MID: f32 = 480.0
+priv const RIGHT: f32 = 825.0
+
+// The panels below it.
+priv const TOP: f32 = 124.0
+priv const CHAT_X: f32 = 40.0
+priv const CHAT_W: f32 = 430.0
+priv const DATA_X: f32 = 490.0
+priv const DATA_W: f32 = 430.0
+priv const PANEL_H: f32 = 352.0
+
+priv const END_MS: u64 = 21000
+
+/// One question, in milliseconds from the start of the film.
+priv struct Turn {
+    priv at: u64
+    priv until: u64
+    priv question: str
+    priv tool: str
+    priv argument: str
+    priv request: str
+    priv result: Vec<Line>
+    priv answer: Vec<str>
+}
+
+priv struct Line { priv text: str, priv ink: ui.Color }
+
+pub struct Demo { priv turns: Vec<Turn> }
+
+priv fn line(text: str, ink: ui.Color) -> Line { Line { text: text.clone(), ink } }
+
+priv fn turns() -> Vec<Turn> {
+    [
+        Turn {
+            at: 3000, until: 10900
+            question: "Is anything offline on my network?"
+            tool: "list_devices"
+            argument: "filter: state.eq('OFFLINE')"
+            request: "GET /v1/sites/…/devices?filter=…"
+            result: [
+                line("{", SOFT), line("  \"totalCount\": 1,", SOFT), line("  \"data\": [{", SOFT),
+                line("    \"name\": \"Garage AP\",", PAPER), line("    \"model\": \"U7 Pro\",", PAPER),
+                line("    \"state\": \"OFFLINE\"", AMBER), line("  }]", SOFT), line("}", SOFT),
+            ]
+            answer: ["Yes: Garage AP, a U7 Pro."]
+        },
+        Turn {
+            at: 11100, until: 18000
+            question: "What is the password of my WiFi?"
+            tool: "get_wifi_broadcast"
+            argument: "wifiBroadcastId: 5b1c…"
+            request: "GET /v1/sites/…/wifi/broadcasts/5b1c…"
+            result: [
+                line("{", SOFT), line("  \"name\": \"Home\",", PAPER), line("  \"securityConfiguration\": {", SOFT),
+                line("    \"passphrase\":", PAPER), line("      \"(hidden, see", GREEN), line("      UNIFI_INCLUDE_SECRETS)\"", GREEN),
+                line("  }", SOFT), line("}", SOFT),
+            ]
+            answer: ["I cannot see it. The server hides", "passwords unless you allow them."]
+        },
+    ]
+}
+
+/// 0 before, 1 after, with a quick start and a soft landing.
+priv fn come(t: u64, at_ms: u64, for_ms: u64) -> f32 { bloodshot.snap_window(t, bloodshot.ms(at_ms), bloodshot.ms(for_ms)) }
+
+priv fn leave(t: u64, at_ms: u64) -> f32 { 1.0 - bloodshot.ramp(t, bloodshot.ms(at_ms), bloodshot.ms(260)) }
+
+priv fn say(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, spec: bloodshot.TextSpec, a: f32) {
+    if a <= 0.01 || text.is_empty() { return }
+    bloodshot.draw_text(mut v, mut stage, key, text, bloodshot.TextSpec { ink: bloodshot.with_alpha(spec.ink, a), loose: 1.0, ..spec })
+}
+
+priv fn centered(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str, spec: bloodshot.TextSpec, a: f32) {
+    let x = spec.x - bloodshot.text_w(text, spec.size_pt, spec.face) * 0.5
+    say(mut v, mut stage, key, text, bloodshot.TextSpec { x, ..spec }, a)
+}
+
+priv fn box(mut v: ui.View<bloodshot.PreviewMsg>, key: str, r: ui.Rect, radius: f32, fill: ui.Color, border: ui.Color, a: f32) {
+    if a <= 0.01 { return }
+    let _ = bloodshot.draw_panel(mut v, key, r, bloodshot.PanelSpec {
+        radius, fill: bloodshot.with_alpha(fill, a), border: bloodshot.with_alpha(border, a), border_w: 1.0
+    })
+}
+
+/// A node of the diagram. `lit` is how much it is at work.
+priv fn node(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, x: f32, name: str, lit: f32, a: f32) {
+    let r = ui.Rect.new(x - NODE_W * 0.5, NODE_Y, NODE_W, NODE_H)
+    box(mut v, key, r, 12.0, bloodshot.mix_color(PANEL, DEEP, lit * 0.7), bloodshot.mix_color(EDGE, BLUE, lit), a)
+    centered(mut v, mut stage, "${key}_name", name, bloodshot.TextSpec { x, y: NODE_Y + 14.0, size_pt: 18.0, face: ui.FACE_SEMIBOLD, ink: PAPER }, a)
+}
+
+/// A dot with a tail, which runs from one node to the next.
+priv fn packet(mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, at_ms: u64, from: f32, to: f32, ink: ui.Color) {
+    for i in 0..9 {
+        // The tail is where the dot was a moment ago.
+        let late = at_ms + i * 16
+        let u = bloodshot.ramp(t, bloodshot.ms(late), bloodshot.ms(620))
+        if u > 0.0 && u < 1.0 {
+            let r: f32 = 5.5 - i.to_f32() * 0.45
+            let x = from + (to - from) * bloodshot.smoother(u)
+            let y = NODE_Y + NODE_H * 0.5
+            let edge = ui.clamp01(u * 7.0) * ui.clamp01((1.0 - u) * 7.0)
+            let fill = bloodshot.with_alpha(ink, (1.0 - i.to_f32() * 0.11) * edge)
+            let _ = bloodshot.draw_panel(mut v, "$key$i", ui.Rect.new(x - r, y - r, r * 2.0, r * 2.0), bloodshot.PanelSpec { radius: r, fill })
+        }
+    }
+}
+
+/// 1 while a node works, with soft edges.
+priv fn busy(t: u64, from_ms: u64, to_ms: u64) -> f32 {
+    bloodshot.ramp(t, bloodshot.ms(from_ms), bloodshot.ms(120)) * (1.0 - bloodshot.ramp(t, bloodshot.ms(to_ms), bloodshot.ms(320)))
+}
+
+priv fn draw_turn(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64, turn: Turn, index: u64) {
+    if t < bloodshot.ms(turn.at) || t > bloodshot.ms(turn.until + 300) { return }
+    let k = "turn$index"
+    let out = leave(t, turn.until)
+    let x = CHAT_X + 20.0
+
+    // The question is typed.
+    let typed = bloodshot.ramp(t, bloodshot.ms(turn.at + 150), bloodshot.ms(1150))
+    let q = bloodshot.typed_prefix(turn.question, bloodshot.typing_cadence_u(turn.question, typed))
+    let q_in = come(t, turn.at, 300) * out
+    box(mut v, "${k}_q", ui.Rect.new(x, TOP + 52.0, CHAT_W - 40.0, 44.0), 12.0, DEEP, DEEP, q_in)
+    say(mut v, mut stage, "${k}_qt", q, bloodshot.TextSpec { x: x + 16.0, y: TOP + 63.0, size_pt: 18.0, face: ui.FACE_MEDIUM, ink: PAPER }, q_in * ui.clamp01(typed * 7.0 - 0.2))
+
+    // The assistant calls a tool.
+    let call = turn.at + 1600
+    let c = come(t, call, 420)
+    let cy = TOP + 116.0 + (1.0 - c) * 14.0
+    box(mut v, "${k}_c", ui.Rect.new(x, cy, CHAT_W - 40.0, 88.0), 12.0, CARD, EDGE, c * out)
+    say(mut v, mut stage, "${k}_cl", "Calls a tool", bloodshot.TextSpec { x: x + 16.0, y: cy + 10.0, size_pt: 14.0, ink: SOFT }, c * out)
+    say(mut v, mut stage, "${k}_cn", turn.tool, bloodshot.TextSpec { x: x + 16.0, y: cy + 30.0, size_pt: 18.0, face: ui.FACE_MONO, ink: BLUE }, c * out)
+    say(mut v, mut stage, "${k}_ca", turn.argument, bloodshot.TextSpec { x: x + 16.0, y: cy + 57.0, size_pt: 15.0, face: ui.FACE_MONO, ink: PAPER }, c * out)
+
+    // It goes to the console and back.
+    let half = NODE_W * 0.5 + 6.0
+    packet(mut v, "${k}_p1", t, call + 300, LEFT + half, MID - half, BLUE)
+    packet(mut v, "${k}_p2", t, call + 1050, MID + half, RIGHT - half, BLUE)
+    packet(mut v, "${k}_p3", t, call + 1850, RIGHT - half, MID + half, GREEN)
+    packet(mut v, "${k}_p4", t, call + 2600, MID - half, LEFT + half, GREEN)
+
+    let g = come(t, call + 1000, 350) * out
+    say(mut v, mut stage, "${k}_g", turn.request, bloodshot.TextSpec { x: DATA_X + 20.0, y: TOP + 52.0, size_pt: 15.0, face: ui.FACE_MONO, ink: BLUE }, g)
+    for i in 0..turn.result.len() {
+        let shown = come(t, call + 2500 + i * 70, 300)
+        let y = TOP + 88.0 + i.to_f32() * 29.0 + (1.0 - shown) * 8.0
+        let spec = bloodshot.TextSpec { x: DATA_X + 20.0, y, size_pt: 17.0, face: ui.FACE_MONO, ink: turn.result[i].ink }
+        say(mut v, mut stage, "${k}_r$i", turn.result[i].text, spec, shown * out)
+    }
+
+    // The answer.
+    let an = come(t, call + 3500, 420)
+    let ay = TOP + 226.0 + (1.0 - an) * 14.0
+    box(mut v, "${k}_bar", ui.Rect.new(x, ay + 4.0, 3.0, turn.answer.len().to_f32() * 27.0 - 4.0), 1.5, GREEN, GREEN, an * out)
+    for i in 0..turn.answer.len() {
+        let spec = bloodshot.TextSpec { x: x + 16.0, y: ay + 4.0 + i.to_f32() * 27.0, size_pt: 19.0, face: ui.FACE_MEDIUM, ink: PAPER }
+        say(mut v, mut stage, "${k}_a$i", turn.answer[i], spec, an * out)
+    }
+}
+
+priv fn draw_title(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let out = leave(t, 2350)
+    let a = come(t, 100, 600)
+    let b = come(t, 450, 600)
+    centered(mut v, mut stage, "title", "unifai-mcp", bloodshot.TextSpec { x: MID, y: 186.0 + (1.0 - a) * 18.0, size_pt: 76.0, face: ui.FACE_SEMIBOLD, ink: PAPER }, a * out)
+    centered(mut v, mut stage, "sub", "Ask your AI assistant about your UniFi network", bloodshot.TextSpec { x: MID, y: 298.0 + (1.0 - b) * 14.0, size_pt: 25.0, ink: SOFT }, b * out)
+}
+
+priv fn draw_end(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: u64) {
+    let texts = ["Read-only.", "Talks directly to your console.", "Written in Blood."]
+    let inks = [GREEN, PAPER, PAPER]
+    for i in 0..texts.len() {
+        let a = come(t, 18400 + i * 260, 500)
+        let y = 148.0 + i.to_f32() * 56.0 + (1.0 - a) * 16.0
+        centered(mut v, mut stage, "end$i", texts[i], bloodshot.TextSpec { x: MID, y, size_pt: 38.0, face: ui.FACE_SEMIBOLD, ink: inks[i] }, a)
+    }
+    let a = come(t, 19300, 500)
+    centered(mut v, mut stage, "url", "github.com/rogerbriggen/unifai-mcp", bloodshot.TextSpec { x: MID, y: 346.0, size_pt: 21.0, face: ui.FACE_MONO, ink: BLUE }, a)
+}
+
+impl bloodshot.Painter for Demo {
+    fn draw(d: Demo, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let ground = v.style(ui.Style { bg: .Some(BACK) })
+        v.stack("root", ui.Box { style: ground, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            draw_title(mut v, mut stage, t)
+
+            let on = come(t, 2600, 450) * leave(t, 18000)
+            if on > 0.01 {
+                let wires = [(LEFT, MID), (MID, RIGHT)]
+                for i in 0..2 {
+                    let (from, to) = wires[i]
+                    let w = to - from - NODE_W
+                    box(mut v, "wire$i", ui.Rect.new(from + NODE_W * 0.5, NODE_Y + NODE_H * 0.5 - 1.0, w, 2.0), 0.0, EDGE, EDGE, on)
+                }
+                let lit: Vec<f32> = [0.0, 0.0, 0.0]
+                for turn in d.turns {
+                    let call = turn.at + 1600
+                    lit[0] = lit[0] + busy(t, call, call + 500) + busy(t, call + 3150, call + 3700)
+                    lit[1] = lit[1] + busy(t, call + 850, call + 1250) + busy(t, call + 2400, call + 2800)
+                    lit[2] = lit[2] + busy(t, call + 1600, call + 2050)
+                }
+                node(mut v, mut stage, "assistant", LEFT, "AI assistant", ui.clamp01(lit[0]), on)
+                node(mut v, mut stage, "server", MID, "unifai-mcp", ui.clamp01(lit[1]), on)
+                node(mut v, mut stage, "console", RIGHT, "UniFi console", ui.clamp01(lit[2]), on)
+
+                box(mut v, "chat", ui.Rect.new(CHAT_X, TOP, CHAT_W, PANEL_H), 16.0, PANEL, EDGE, on)
+                box(mut v, "data", ui.Rect.new(DATA_X, TOP, DATA_W, PANEL_H), 16.0, PANEL, EDGE, on)
+                say(mut v, mut stage, "chat_t", "You ask", bloodshot.TextSpec { x: CHAT_X + 20.0, y: TOP + 16.0, size_pt: 15.0, face: ui.FACE_SEMIBOLD, ink: SOFT }, on)
+                say(mut v, mut stage, "data_t", "The assistant gets", bloodshot.TextSpec { x: DATA_X + 20.0, y: TOP + 16.0, size_pt: 15.0, face: ui.FACE_SEMIBOLD, ink: SOFT }, on)
+                centered(mut v, mut stage, "note", "Illustration with example data, shortened", bloodshot.TextSpec { x: MID, y: 494.0, size_pt: 14.0, ink: SOFT }, on)
+            }
+            for i in 0..d.turns.len() { draw_turn(mut v, mut stage, t, d.turns[i], i) }
+            draw_end(mut v, mut stage, t)
+        }
+    }
+}
+
+pub fn scene() -> bloodshot.Scene<Demo> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Title")
+    seq.seek(bloodshot.ms(3000))
+    let _ = seq.beat("Offline")
+    seq.seek(bloodshot.ms(11100))
+    let _ = seq.beat("Password")
+    seq.seek(bloodshot.ms(18400))
+    let _ = seq.beat("End")
+    seq.seek(bloodshot.ms(END_MS))
+    bloodshot.Scene<Demo> {
+        title: "unifai-mcp demo", duration_ns: bloodshot.ms(END_MS), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        rig: Demo { turns: turns() }
+        audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try {
+            let params = bloodshot.FilmParams.parse(std.os.args())?
+            params.apply_cli_overrides()?
+            let .Some(options) = params.finish()? else { return 0u8 }
+            bloodshot.run_scene_cli(scene()?, options)
+        } catch {
+            cli.Usage { message, code, .. } => { std.sys.Stdio.eprintln(message); code }
+            bloodshot.Error { detail, .. } => { std.sys.Stdio.eprintln("unifai-mcp demo: $detail"); 1u8 }
+        }
+    }
+}
