@@ -114,7 +114,7 @@ pub fn endpoints() -> Vec<Endpoint> {
         Endpoint {
             tool: "list_hotspot_guests"
             path: "/v1/sites/{siteId}/hotspot/guests"
-            summary: "List Hotspot Guests. Retrieve a paginated list of the guests whose Hotspot access is active, earliest sign-in first. Each entry is one guest authorization. The personal WiFi password is included for admin API keys, unless the guest chose it. At most 10,000 matching guests are returned; when more match, those whose access ends soonest are left out, so narrow the list with the authorization.expiresAt or authorization.authorizedAt filters."
+            summary: "List Hotspot Guests. Retrieve a paginated list of the guests whose Hotspot access is active, earliest sign-in first. Each entry is one guest authorization. The personal WiFi password is hidden, unless UNIFI_INCLUDE_SECRETS is true. Even then it is only there for admin API keys and if the guest did not choose it. At most 10,000 matching guests are returned; when more match, those whose access ends soonest are left out, so narrow the list with the authorization.expiresAt or authorization.authorizedAt filters."
             query_ids: []
             max_limit: 200
             filters: "id UUID (eq ne in notIn); macAddress STRING (eq ne in notIn); authorization.authorizedAt TIMESTAMP (eq ne gt ge lt le); authorization.expiresAt TIMESTAMP (eq ne gt ge lt le); authorization.voucherId UUID (isNull isNotNull eq ne in notIn); guestDetails.roomNumber STRING (isNull isNotNull eq ne in notIn)"

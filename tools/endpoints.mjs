@@ -57,6 +57,14 @@ const TOOLS = {
     getCountries: 'list_countries',
 };
 
+// Descriptions of the API which are not true for this server, because it hides secrets.
+const CORRECTIONS = {
+    getGuests: [
+        'The personal WiFi password is included for admin API keys, unless the guest chose it.',
+        'The personal WiFi password is hidden, unless UNIFI_INCLUDE_SECRETS is true. Even then it is only there for admin API keys and if the guest did not choose it.',
+    ],
+};
+
 const fail = message => { throw new Error(message); };
 
 const file = process.argv[2];
@@ -92,7 +100,12 @@ const entries = Object.entries(TOOLS).map(([id, name]) => {
     }
     if (Boolean(filters) !== query.some(p => p.name === 'filter')) fail(`${id}: the filter and its description do not match`);
 
-    const summary = `${operation.summary}. ${intro.trim().replace(/\s+/g, ' ')}`.trim();
+    let summary = `${operation.summary}. ${intro.trim().replace(/\s+/g, ' ')}`.trim();
+    if (CORRECTIONS[id]) {
+        const [wrong, right] = CORRECTIONS[id];
+        if (!summary.includes(wrong)) fail(`${id}: the description to correct has changed`);
+        summary = summary.replace(wrong, right);
+    }
     return `        Endpoint {
             tool: ${text(name)}
             path: ${text(operation.path)}
